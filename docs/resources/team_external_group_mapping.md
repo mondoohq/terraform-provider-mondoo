@@ -20,6 +20,10 @@ This resource manages external group mappings for Mondoo teams. External group m
 - `external_id` (String) External group ID from the OIDC provider (e.g., group name or UUID).
 - `team_mrn` (String) MRN of the team to map the external group to.
 
+### Optional
+
+- `external_link` (String) Link to this group in the identity provider's admin console, shown on the team. Optional: when it is not set, Mondoo generates a link for a Microsoft Entra ID group from its object ID (the group's member list in the Azure portal), and none for other identity providers. Must be an `http://` or `https://` URL. Setting it requires platform administrator permission, as creating the mapping does.
+
 ### Read-Only
 
 - `created_at` (String) RFC 3339 timestamp when the team external group mapping was created.
