@@ -262,6 +262,8 @@ func (p *MondooProvider) Resources(_ context.Context) []func() resource.Resource
 		NewIntegrationAuditLogExportResource,
 		NewIntegrationGcpServerlessResource,
 		NewOrganizationSlaResource,
+		NewAnnotationDefinitionResource,
+		NewAnnotationEnforcementResource,
 		NewOrganizationPlatformPoliciesOptOutResource,
 		NewIntegrationKubernetesResource,
 		NewIntegrationAttackSurfaceResource,
@@ -277,6 +279,7 @@ func (p *MondooProvider) DataSources(ctx context.Context) []func() datasource.Da
 		NewPoliciesDataSource,
 		NewAssetsDataSource,
 		NewFrameworksDataSource,
+		NewAnnotationDefinitionsDataSource,
 	}
 }
 
