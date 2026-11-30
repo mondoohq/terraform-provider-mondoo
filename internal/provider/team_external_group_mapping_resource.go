@@ -6,6 +6,7 @@ package provider
 import (
 	"context"
 	"fmt"
+	"regexp"
 
 	"github.com/hashicorp/terraform-plugin-framework-validators/stringvalidator"
 	"github.com/hashicorp/terraform-plugin-framework/path"
@@ -102,6 +103,8 @@ func (r *TeamExternalGroupMappingResource) Schema(ctx context.Context, req resou
 				Optional:            true,
 				Validators: []validator.String{
 					stringvalidator.LengthBetween(1, 2048),
+					// The scheme only; the API checks the rest of the URL.
+					stringvalidator.RegexMatches(regexp.MustCompile(`(?i)^https?://`), "must be an http:// or https:// URL"),
 				},
 			},
 			"created_at": schema.StringAttribute{
