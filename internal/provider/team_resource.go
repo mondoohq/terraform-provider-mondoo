@@ -6,7 +6,9 @@ package provider
 import (
 	"context"
 	"fmt"
+	"regexp"
 
+	"github.com/hashicorp/terraform-plugin-framework-validators/stringvalidator"
 	"github.com/hashicorp/terraform-plugin-framework/resource"
 	"github.com/hashicorp/terraform-plugin-framework/resource/schema"
 	"github.com/hashicorp/terraform-plugin-framework/resource/schema/planmodifier"
@@ -32,12 +34,13 @@ type TeamResource struct {
 
 // TeamResourceModel describes the resource data model.
 type TeamResourceModel struct {
-	Id          types.String `tfsdk:"id"`
-	Mrn         types.String `tfsdk:"mrn"`
-	Name        types.String `tfsdk:"name"`
-	Description types.String `tfsdk:"description"`
-	Email       types.String `tfsdk:"email"`
-	ScopeMrn    types.String `tfsdk:"scope_mrn"`
+	Id           types.String `tfsdk:"id"`
+	Mrn          types.String `tfsdk:"mrn"`
+	Name         types.String `tfsdk:"name"`
+	Description  types.String `tfsdk:"description"`
+	Email        types.String `tfsdk:"email"`
+	ExternalLink types.String `tfsdk:"external_link"`
+	ScopeMrn     types.String `tfsdk:"scope_mrn"`
 }
 
 func (r *TeamResource) Metadata(ctx context.Context, req resource.MetadataRequest, resp *resource.MetadataResponse) {
@@ -105,6 +108,15 @@ resource "mondoo_iam_binding" "security_team_permissions" {
 				MarkdownDescription: "Contact email for the team.",
 				Optional:            true,
 			},
+			"external_link": schema.StringAttribute{
+				MarkdownDescription: "Link to the team, such as its member list in the identity provider, a request portal or a wiki. Optional. When set, Mondoo shows it instead of the links of the team's external group mappings. Must be an `http://` or `https://` URL. Removing it clears the link.",
+				Optional:            true,
+				Validators: []validator.String{
+					stringvalidator.LengthBetween(1, 2048),
+					// The scheme only; the API checks the rest of the URL.
+					stringvalidator.RegexMatches(regexp.MustCompile(`(?i)^https?://`), "must be an http:// or https:// URL"),
+				},
+			},
 			"scope_mrn": schema.StringAttribute{
 				MarkdownDescription: "MRN of the scope (organization or space) that owns this team.",
 				Required:            true,
@@ -159,6 +171,9 @@ func (r *TeamResource) Create(ctx context.Context, req resource.CreateRequest, r
 	if !data.Email.IsNull() && !data.Email.IsUnknown() {
 		input.Email = mondoov1.NewStringPtr(mondoov1.String(data.Email.ValueString()))
 	}
+	if !data.ExternalLink.IsNull() && !data.ExternalLink.IsUnknown() {
+		input.ExternalLink = mondoov1.NewStringPtr(mondoov1.String(data.ExternalLink.ValueString()))
+	}
 
 	team, err := r.client.CreateTeam(ctx, input)
 	if err != nil {
@@ -177,6 +192,7 @@ func (r *TeamResource) Create(ctx context.Context, req resource.CreateRequest, r
 	if team.Email != "" {
 		data.Email = types.StringValue(string(team.Email))
 	}
+	data.ExternalLink = teamExternalLink(team)
 	data.ScopeMrn = types.StringValue(string(team.ScopeMrn))
 
 	tflog.Trace(ctx, "created team", map[string]interface{}{
@@ -215,6 +231,7 @@ func (r *TeamResource) Read(ctx context.Context, req resource.ReadRequest, resp 
 	} else {
 		data.Email = types.StringNull()
 	}
+	data.ExternalLink = teamExternalLink(team)
 	data.ScopeMrn = types.StringValue(string(team.ScopeMrn))
 
 	// Save updated data into Terraform state
@@ -239,6 +256,7 @@ func (r *TeamResource) Update(ctx context.Context, req resource.UpdateRequest, r
 	if !data.Email.IsNull() && !data.Email.IsUnknown() {
 		updateInput.Email = mondoov1.NewStringPtr(mondoov1.String(data.Email.ValueString()))
 	}
+	updateInput.ExternalLink = teamExternalLinkUpdate(data.ExternalLink)
 	team, err := r.client.UpdateTeam(ctx, updateInput)
 	if err != nil {
 		resp.Diagnostics.AddError(
@@ -256,6 +274,7 @@ func (r *TeamResource) Update(ctx context.Context, req resource.UpdateRequest, r
 	} else {
 		data.Email = types.StringNull()
 	}
+	data.ExternalLink = teamExternalLink(team)
 
 	tflog.Trace(ctx, "updated team", map[string]interface{}{
 		"mrn": data.Mrn.ValueString(),
@@ -287,4 +306,22 @@ func (r *TeamResource) Delete(ctx context.Context, req resource.DeleteRequest, r
 	tflog.Trace(ctx, "deleted team", map[string]interface{}{
 		"mrn": data.Mrn.ValueString(),
 	})
+}
+
+// teamExternalLink is the team's link as state: null when the team has none.
+func teamExternalLink(team TeamPayload) types.String {
+	if team.ExternalLink == "" {
+		return types.StringNull()
+	}
+	return types.StringValue(string(team.ExternalLink))
+}
+
+// teamExternalLinkUpdate is the link an update sends. A link removed from
+// the configuration is sent as an empty string, which clears it; an unknown
+// one is not sent, which leaves it as it is.
+func teamExternalLinkUpdate(link types.String) *mondoov1.String {
+	if link.IsUnknown() {
+		return nil
+	}
+	return mondoov1.NewStringPtr(mondoov1.String(link.ValueString()))
 }

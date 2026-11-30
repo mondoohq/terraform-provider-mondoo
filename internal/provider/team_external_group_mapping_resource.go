@@ -99,7 +99,7 @@ func (r *TeamExternalGroupMappingResource) Schema(ctx context.Context, req resou
 				},
 			},
 			"external_link": schema.StringAttribute{
-				MarkdownDescription: "Link to this group in the identity provider's admin console, shown on the team. Optional: when it is not set, Mondoo generates a link for a Microsoft Entra ID group from its object ID (the group's member list in the Azure portal), and none for other identity providers. Must be an `http://` or `https://` URL. Setting it requires platform administrator permission, as creating the mapping does.",
+				MarkdownDescription: "Link to this group in the identity provider's admin console, shown on the team unless the team has an `external_link` of its own. Optional: when it is not set, Mondoo generates a link for a Microsoft Entra ID group from its object ID (the group's member list in the Azure portal), and none for other identity providers. Must be an `http://` or `https://` URL. Setting it requires platform administrator permission, as creating the mapping does.",
 				Optional:            true,
 				Validators: []validator.String{
 					stringvalidator.LengthBetween(1, 2048),

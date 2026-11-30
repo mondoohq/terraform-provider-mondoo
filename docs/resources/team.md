@@ -116,6 +116,7 @@ output "team2" {
 
 - `description` (String) Description of the team.
 - `email` (String) Contact email for the team.
+- `external_link` (String) Link to the team, such as its member list in the identity provider, a request portal or a wiki. Optional. When set, Mondoo shows it instead of the links of the team's external group mappings. Must be an `http://` or `https://` URL. Removing it clears the link.
 - `id` (String) ID of the team. If not provided, it will be auto-generated.
 
 ### Read-Only
