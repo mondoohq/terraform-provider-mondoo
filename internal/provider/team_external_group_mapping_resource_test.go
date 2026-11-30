@@ -7,7 +7,9 @@ import (
 	"fmt"
 	"testing"
 
+	"github.com/hashicorp/terraform-plugin-framework/types"
 	"github.com/hashicorp/terraform-plugin-testing/helper/resource"
+	mondoov1 "go.mondoo.com/mondoo-go"
 )
 
 func TestAccTeamExternalGroupMappingResource(t *testing.T) {
@@ -87,4 +89,43 @@ resource "mondoo_team_external_group_mapping" "test" {
   external_id = %[2]q
 }
 `, teamName, externalId, accSpace.MRN())
+}
+
+// A stored link is configuration and goes into the state. A link Mondoo
+// generated from the group ID does not, so leaving external_link unset shows
+// no change on the next plan.
+func TestStoredExternalLink(t *testing.T) {
+	link := mondoov1.String("https://idp.example.com/groups/1")
+	empty := mondoov1.String("")
+	cases := []struct {
+		name    string
+		payload TeamExternalGroupMappingPayload
+		want    types.String
+	}{
+		{"stored", TeamExternalGroupMappingPayload{ExternalLink: &link}, types.StringValue(string(link))},
+		{"generated", TeamExternalGroupMappingPayload{ExternalLink: &link, ExternalLinkDerived: true}, types.StringNull()},
+		{"none", TeamExternalGroupMappingPayload{}, types.StringNull()},
+		{"empty", TeamExternalGroupMappingPayload{ExternalLink: &empty}, types.StringNull()},
+	}
+	for _, c := range cases {
+		t.Run(c.name, func(t *testing.T) {
+			if got := storedExternalLink(c.payload); !got.Equal(c.want) {
+				t.Errorf("storedExternalLink() = %v, want %v", got, c.want)
+			}
+		})
+	}
+}
+
+// An unset link is sent as nothing, which keeps or clears the generated one.
+func TestExternalLinkInput(t *testing.T) {
+	if got := externalLinkInput(types.StringNull()); got != nil {
+		t.Errorf("null: got %v, want nil", *got)
+	}
+	if got := externalLinkInput(types.StringUnknown()); got != nil {
+		t.Errorf("unknown: got %v, want nil", *got)
+	}
+	got := externalLinkInput(types.StringValue("https://idp.example.com/groups/1"))
+	if got == nil || string(*got) != "https://idp.example.com/groups/1" {
+		t.Errorf("set: got %v", got)
+	}
 }

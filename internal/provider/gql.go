@@ -1519,8 +1519,16 @@ type TeamPayload struct {
 }
 
 type AddTeamExternalGroupMappingInput struct {
-	TeamMrn    mondoov1.String `json:"teamMrn"`
-	ExternalId mondoov1.String `json:"externalId"`
+	TeamMrn      mondoov1.String  `json:"teamMrn"`
+	ExternalId   mondoov1.String  `json:"externalId"`
+	ExternalLink *mondoov1.String `json:"externalLink,omitempty"`
+}
+
+// SetTeamExternalGroupMappingLinkInput sets or clears the link stored on a
+// mapping. A nil ExternalLink clears it.
+type SetTeamExternalGroupMappingLinkInput struct {
+	Mrn          mondoov1.String  `json:"mrn"`
+	ExternalLink *mondoov1.String `json:"externalLink"`
 }
 
 type TeamExternalGroupMappingPayload struct {
@@ -1528,6 +1536,10 @@ type TeamExternalGroupMappingPayload struct {
 	Team       TeamPayload     `json:"team"`
 	ExternalId mondoov1.String `json:"externalId"`
 	CreatedAt  mondoov1.String `json:"createdAt"`
+	// ExternalLink is the stored link, or else one Mondoo generated from the
+	// external ID, which ExternalLinkDerived then reports.
+	ExternalLink        *mondoov1.String `json:"externalLink"`
+	ExternalLinkDerived mondoov1.Boolean `json:"externalLinkDerived"`
 }
 
 func (c *ExtendedGqlClient) CreateTeam(ctx context.Context, input CreateTeamInput) (TeamPayload, error) {
@@ -1604,6 +1616,14 @@ func (c *ExtendedGqlClient) GetTeamExternalGroupMapping(ctx context.Context, mrn
 	}
 	err := c.Query(ctx, &query, variables)
 	return query.TeamExternalGroupMapping, err
+}
+
+func (c *ExtendedGqlClient) SetTeamExternalGroupMappingLink(ctx context.Context, input SetTeamExternalGroupMappingLinkInput) (TeamExternalGroupMappingPayload, error) {
+	var mutation struct {
+		SetTeamExternalGroupMappingLink TeamExternalGroupMappingPayload `graphql:"setTeamExternalGroupMappingLink(input: $input)"`
+	}
+	err := c.Mutate(ctx, &mutation, input, nil)
+	return mutation.SetTeamExternalGroupMappingLink, err
 }
 
 func (c *ExtendedGqlClient) RemoveTeamExternalGroupMapping(ctx context.Context, mrn string) error {

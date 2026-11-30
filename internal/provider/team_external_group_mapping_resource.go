@@ -6,12 +6,15 @@ package provider
 import (
 	"context"
 	"fmt"
+	"regexp"
 
+	"github.com/hashicorp/terraform-plugin-framework-validators/stringvalidator"
 	"github.com/hashicorp/terraform-plugin-framework/path"
 	"github.com/hashicorp/terraform-plugin-framework/resource"
 	"github.com/hashicorp/terraform-plugin-framework/resource/schema"
 	"github.com/hashicorp/terraform-plugin-framework/resource/schema/planmodifier"
 	"github.com/hashicorp/terraform-plugin-framework/resource/schema/stringplanmodifier"
+	"github.com/hashicorp/terraform-plugin-framework/schema/validator"
 	"github.com/hashicorp/terraform-plugin-framework/types"
 	mondoov1 "go.mondoo.com/mondoo-go"
 )
@@ -31,10 +34,38 @@ type TeamExternalGroupMappingResource struct {
 
 // TeamExternalGroupMappingResourceModel describes the resource data model.
 type TeamExternalGroupMappingResourceModel struct {
-	Mrn        types.String `tfsdk:"mrn"`
-	TeamMrn    types.String `tfsdk:"team_mrn"`
-	ExternalId types.String `tfsdk:"external_id"`
-	CreatedAt  types.String `tfsdk:"created_at"`
+	Mrn          types.String `tfsdk:"mrn"`
+	TeamMrn      types.String `tfsdk:"team_mrn"`
+	ExternalId   types.String `tfsdk:"external_id"`
+	ExternalLink types.String `tfsdk:"external_link"`
+	CreatedAt    types.String `tfsdk:"created_at"`
+}
+
+// setFromPayload copies what the API returned into the model.
+func (m *TeamExternalGroupMappingResourceModel) setFromPayload(p TeamExternalGroupMappingPayload) {
+	m.Mrn = types.StringValue(string(p.Mrn))
+	m.TeamMrn = types.StringValue(string(p.Team.Mrn))
+	m.ExternalId = types.StringValue(string(p.ExternalId))
+	m.ExternalLink = storedExternalLink(p)
+	m.CreatedAt = types.StringValue(string(p.CreatedAt))
+}
+
+// storedExternalLink is the link stored on the mapping, or null when none is
+// stored. A link Mondoo generated from the external ID is not configuration,
+// so it stays out of the state: an unset external_link shows no change.
+func storedExternalLink(p TeamExternalGroupMappingPayload) types.String {
+	if p.ExternalLinkDerived || p.ExternalLink == nil || *p.ExternalLink == "" {
+		return types.StringNull()
+	}
+	return types.StringValue(string(*p.ExternalLink))
+}
+
+// externalLinkInput is the configured link as an API input, nil when unset.
+func externalLinkInput(link types.String) *mondoov1.String {
+	if link.IsNull() || link.IsUnknown() {
+		return nil
+	}
+	return mondoov1.NewStringPtr(mondoov1.String(link.ValueString()))
 }
 
 func (r *TeamExternalGroupMappingResource) Metadata(ctx context.Context, req resource.MetadataRequest, resp *resource.MetadataResponse) {
@@ -65,6 +96,15 @@ func (r *TeamExternalGroupMappingResource) Schema(ctx context.Context, req resou
 				Required:            true,
 				PlanModifiers: []planmodifier.String{
 					stringplanmodifier.RequiresReplace(),
+				},
+			},
+			"external_link": schema.StringAttribute{
+				MarkdownDescription: "Link to this group in the identity provider's admin console, shown on the team. Optional: when it is not set, Mondoo generates a link for a Microsoft Entra ID group from its object ID (the group's member list in the Azure portal), and none for other identity providers. Must be an `http://` or `https://` URL. Setting it requires platform administrator permission, as creating the mapping does.",
+				Optional:            true,
+				Validators: []validator.String{
+					stringvalidator.LengthBetween(1, 2048),
+					// The scheme only; the API checks the rest of the URL.
+					stringvalidator.RegexMatches(regexp.MustCompile(`(?i)^https?://`), "must be an http:// or https:// URL"),
 				},
 			},
 			"created_at": schema.StringAttribute{
@@ -107,8 +147,9 @@ func (r *TeamExternalGroupMappingResource) Create(ctx context.Context, req resou
 
 	// Create the team external group mapping
 	input := AddTeamExternalGroupMappingInput{
-		TeamMrn:    mondoov1.String(data.TeamMrn.ValueString()),
-		ExternalId: mondoov1.String(data.ExternalId.ValueString()),
+		TeamMrn:      mondoov1.String(data.TeamMrn.ValueString()),
+		ExternalId:   mondoov1.String(data.ExternalId.ValueString()),
+		ExternalLink: externalLinkInput(data.ExternalLink),
 	}
 
 	payload, err := r.client.AddTeamExternalGroupMapping(ctx, input)
@@ -118,10 +159,7 @@ func (r *TeamExternalGroupMappingResource) Create(ctx context.Context, req resou
 	}
 
 	// Map response back to schema
-	data.Mrn = types.StringValue(string(payload.Mrn))
-	data.TeamMrn = types.StringValue(string(payload.Team.Mrn))
-	data.ExternalId = types.StringValue(string(payload.ExternalId))
-	data.CreatedAt = types.StringValue(string(payload.CreatedAt))
+	data.setFromPayload(payload)
 
 	// Save data into Terraform state
 	resp.Diagnostics.Append(resp.State.Set(ctx, &data)...)
@@ -145,22 +183,34 @@ func (r *TeamExternalGroupMappingResource) Read(ctx context.Context, req resourc
 	}
 
 	// Map response back to schema
-	data.Mrn = types.StringValue(string(payload.Mrn))
-	data.TeamMrn = types.StringValue(string(payload.Team.Mrn))
-	data.ExternalId = types.StringValue(string(payload.ExternalId))
-	data.CreatedAt = types.StringValue(string(payload.CreatedAt))
+	data.setFromPayload(payload)
 
 	// Save updated data into Terraform state
 	resp.Diagnostics.Append(resp.State.Set(ctx, &data)...)
 }
 
+// Update changes only external_link: team_mrn and external_id replace the
+// mapping. A removed external_link clears the stored link, so Mondoo generates
+// one again where it can.
 func (r *TeamExternalGroupMappingResource) Update(ctx context.Context, req resource.UpdateRequest, resp *resource.UpdateResponse) {
-	// Team external group mappings are immutable - both team_mrn and external_id require replacement
-	// This method should never be called due to RequiresReplace plan modifiers
-	resp.Diagnostics.AddError(
-		"Unexpected Update Call",
-		"Team external group mappings cannot be updated. Both team_mrn and external_id changes require replacement.",
-	)
+	var plan, state TeamExternalGroupMappingResourceModel
+	resp.Diagnostics.Append(req.Plan.Get(ctx, &plan)...)
+	resp.Diagnostics.Append(req.State.Get(ctx, &state)...)
+	if resp.Diagnostics.HasError() {
+		return
+	}
+
+	payload, err := r.client.SetTeamExternalGroupMappingLink(ctx, SetTeamExternalGroupMappingLinkInput{
+		Mrn:          mondoov1.String(state.Mrn.ValueString()),
+		ExternalLink: externalLinkInput(plan.ExternalLink),
+	})
+	if err != nil {
+		resp.Diagnostics.AddError("Client Error", fmt.Sprintf("Unable to set the link of team external group mapping, got error: %s", err))
+		return
+	}
+
+	plan.setFromPayload(payload)
+	resp.Diagnostics.Append(resp.State.Set(ctx, &plan)...)
 }
 
 func (r *TeamExternalGroupMappingResource) Delete(ctx context.Context, req resource.DeleteRequest, resp *resource.DeleteResponse) {
