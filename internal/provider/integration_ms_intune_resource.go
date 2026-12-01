@@ -8,6 +8,8 @@ import (
 	"fmt"
 
 	"github.com/hashicorp/terraform-plugin-framework-validators/stringvalidator"
+	"github.com/hashicorp/terraform-plugin-framework/diag"
+	"github.com/hashicorp/terraform-plugin-framework/path"
 	"github.com/hashicorp/terraform-plugin-framework/resource"
 	"github.com/hashicorp/terraform-plugin-framework/resource/schema"
 	"github.com/hashicorp/terraform-plugin-framework/resource/schema/booldefault"
@@ -22,6 +24,7 @@ import (
 // Ensure provider defined types fully satisfy framework interfaces.
 var _ resource.Resource = (*integrationMsIntuneResource)(nil)
 var _ resource.ResourceWithImportState = (*integrationMsIntuneResource)(nil)
+var _ resource.ResourceWithValidateConfig = (*integrationMsIntuneResource)(nil)
 
 func NewIntegrationMsIntuneResource() resource.Resource {
 	return &integrationMsIntuneResource{}
@@ -33,6 +36,7 @@ type integrationMsIntuneResource struct {
 
 type integrationMsIntuneResourceModel struct {
 	// scope
+	OrgID   types.String `tfsdk:"org_id"`
 	SpaceID types.String `tfsdk:"space_id"`
 
 	// integration details
@@ -76,16 +80,10 @@ func (r *integrationMsIntuneResource) Metadata(ctx context.Context, req resource
 
 func (r *integrationMsIntuneResource) Schema(ctx context.Context, req resource.SchemaRequest, resp *resource.SchemaResponse) {
 	resp.Schema = schema.Schema{
-		MarkdownDescription: `Continuously scan and remediate your Microsoft Intune managed devices. To learn more, read the [Mondoo documentation](https://mondoo.com/docs/platform/infra/saas/ms365/ms365-auto/).`,
+		MarkdownDescription: `Continuously scan and remediate your Microsoft Intune managed devices. To learn more, read the [Mondoo documentation](https://mondoo.com/docs/platform/infra/saas/ms365/ms365-auto/).` + " " + orgScopedIntegrationDescription + " In an organization, `import_devices` must be `true`.",
 		Attributes: map[string]schema.Attribute{
-			"space_id": schema.StringAttribute{
-				MarkdownDescription: "Mondoo space identifier. If there is no space ID, the provider space is used.",
-				Optional:            true,
-				Computed:            true,
-				PlanModifiers: []planmodifier.String{
-					stringplanmodifier.UseStateForUnknown(),
-				},
-			},
+			"org_id":   integrationOrgIDAttribute(),
+			"space_id": integrationSpaceIDAttribute(),
 			"mrn": schema.StringAttribute{
 				Computed:            true,
 				MarkdownDescription: "Integration identifier.",
@@ -115,7 +113,7 @@ func (r *integrationMsIntuneResource) Schema(ctx context.Context, req resource.S
 				Default:             booldefault.StaticBool(false),
 			},
 			"ai_discovery": schema.BoolAttribute{
-				MarkdownDescription: "Discover MCP servers configured on each endpoint during fleet scans (as their own assets). Enabling it also activates the Mondoo AI Security policy in the integration's space. Discovering a stdio MCP server starts the command in its configuration file, with the privileges the scan runs with. Defaults to `false`.",
+				MarkdownDescription: "Discover MCP servers configured on each endpoint during fleet scans (as their own assets). Enabling it also activates the Mondoo AI Security policy in the integration's space, or in each space of its organization. Discovering a stdio MCP server starts the command in its configuration file, with the privileges the scan runs with. Defaults to `false`.",
 				Optional:            true,
 				Computed:            true,
 				Default:             booldefault.StaticBool(false),
@@ -164,18 +162,18 @@ func (r *integrationMsIntuneResource) Create(ctx context.Context, req resource.C
 		return
 	}
 
-	// Compute and validate the space
-	space, err := r.client.ComputeSpace(data.SpaceID)
+	// Compute and validate the scope: the organization or a space
+	scopeMrn, spaceID, err := integrationScopeMrn(r.client, data.OrgID, data.SpaceID)
 	if err != nil {
 		resp.Diagnostics.AddError("Invalid Configuration", err.Error())
 		return
 	}
-	ctx = tflog.SetField(ctx, "space_mrn", space.MRN())
+	ctx = tflog.SetField(ctx, "scope_mrn", scopeMrn)
 
 	// Do GraphQL request to API to create the resource.
 	tflog.Debug(ctx, "Creating integration")
-	integration, err := r.client.CreateIntegration(ctx,
-		space.MRN(),
+	integration, err := r.client.CreateScopedIntegration(ctx,
+		scopeMrn,
 		data.Name.ValueString(),
 		mondoov1.ClientIntegrationTypeMsIntune,
 		mondoov1.ClientIntegrationConfigurationInput{
@@ -192,7 +190,7 @@ func (r *integrationMsIntuneResource) Create(ctx context.Context, req resource.C
 	// Save space mrn into the Terraform state.
 	data.Mrn = types.StringValue(string(integration.Mrn))
 	data.Name = types.StringValue(string(integration.Name))
-	data.SpaceID = types.StringValue(space.ID())
+	data.SpaceID = spaceID
 
 	// Save data into Terraform state
 	resp.Diagnostics.Append(resp.State.Set(ctx, &data)...)
@@ -307,7 +305,6 @@ func (r *integrationMsIntuneResource) ImportState(ctx context.Context, req resou
 	model := integrationMsIntuneResourceModel{
 		Mrn:      types.StringValue(integration.Mrn),
 		Name:     types.StringValue(integration.Name),
-		SpaceID:  types.StringValue(integration.SpaceID()),
 		TenantId: types.StringValue(opts.TenantId),
 		ClientId: types.StringValue(opts.ClientId),
 		// options
@@ -317,6 +314,29 @@ func (r *integrationMsIntuneResource) ImportState(ctx context.Context, req resou
 			ClientSecret: types.StringPointerValue(nil),
 		},
 	}
+	model.OrgID, model.SpaceID = integrationScope(*integration)
 
 	resp.Diagnostics.Append(resp.State.Set(ctx, &model)...)
+}
+
+func (r *integrationMsIntuneResource) ValidateConfig(ctx context.Context, req resource.ValidateConfigRequest, resp *resource.ValidateConfigResponse) {
+	var data integrationMsIntuneResourceModel
+	resp.Diagnostics.Append(req.Config.Get(ctx, &data)...)
+	if resp.Diagnostics.HasError() {
+		return
+	}
+	resp.Diagnostics.Append(validateIntegrationMsIntuneOrgScope(&data)...)
+}
+
+// validateIntegrationMsIntuneOrgScope refuses an organization integration that does
+// not import devices: the organization's routing rules place the imported devices
+// into spaces, so the API requires the import there. An unset import_devices
+// defaults to false, so it is refused too; an unknown value is left to the apply.
+func validateIntegrationMsIntuneOrgScope(data *integrationMsIntuneResourceModel) (diagnostics diag.Diagnostics) {
+	if data.OrgID.ValueString() == "" || data.ImportDevices.IsUnknown() || data.ImportDevices.ValueBool() {
+		return
+	}
+	diagnostics.AddAttributeError(path.Root("import_devices"), "Invalid Configuration",
+		"An organization-level Intune integration (org_id) must import its devices: set import_devices = true.")
+	return
 }
