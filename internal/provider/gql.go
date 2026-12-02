@@ -1498,6 +1498,8 @@ type CreateTeamInput struct {
 	Description mondoov1.String  `json:"description"`
 	ScopeMrn    mondoov1.String  `json:"scopeMrn"`
 	Email       *mondoov1.String `json:"email,omitempty"`
+	// ExternalLink is the team's link; nil sets none.
+	ExternalLink *mondoov1.String `json:"externalLink,omitempty"`
 }
 
 type UpdateTeamInput struct {
@@ -1505,6 +1507,9 @@ type UpdateTeamInput struct {
 	Name        mondoov1.String  `json:"name"`
 	Description mondoov1.String  `json:"description"`
 	Email       *mondoov1.String `json:"email,omitempty"`
+	// ExternalLink nil leaves the team's link as it is, an empty string
+	// clears it, and a URL replaces it.
+	ExternalLink *mondoov1.String `json:"externalLink,omitempty"`
 }
 
 type TeamPayload struct {
@@ -1513,9 +1518,11 @@ type TeamPayload struct {
 	Name        mondoov1.String `json:"name"`
 	Description mondoov1.String `json:"description"`
 	Email       mondoov1.String `json:"email"`
-	ScopeMrn    mondoov1.String `json:"scopeMrn"`
-	CreatedAt   mondoov1.String `json:"createdAt"`
-	UpdatedAt   mondoov1.String `json:"updatedAt"`
+	// ExternalLink is the team's link, empty when none is set.
+	ExternalLink mondoov1.String `json:"externalLink"`
+	ScopeMrn     mondoov1.String `json:"scopeMrn"`
+	CreatedAt    mondoov1.String `json:"createdAt"`
+	UpdatedAt    mondoov1.String `json:"updatedAt"`
 }
 
 type AddTeamExternalGroupMappingInput struct {
