@@ -46,7 +46,7 @@ resource "mondoo_contact_channel" "platform_oncall" {
 ### Required
 
 - `email` (String) The email address. Compared without case: Mondoo stores it lowercased.
-- `subject_mrn` (String) MRN of the team or the person the channel belongs to.
+- `subject_mrn` (String) MRN of the team (`mondoo_team`) or the person (`mondoo_person`) the channel belongs to.
 
 ### Read-Only
 

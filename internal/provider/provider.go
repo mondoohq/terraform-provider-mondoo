@@ -252,6 +252,7 @@ func (p *MondooProvider) Resources(_ context.Context) []func() resource.Resource
 		NewResourceContactsResource,
 		NewOwnersResource,
 		NewContactChannelResource,
+		NewPersonResource,
 		NewTeamMemberResource,
 		NewIAMBindingResource,
 		NewExportGSCBucketResource,
