@@ -41,6 +41,8 @@ var orgScopedIntegrationResources = map[string]struct {
 	"crowdstrike":  {NewIntegrationCrowdstrikeResource, &integrationCrowdstrikeResourceModel{}},
 	"sentinel_one": {NewIntegrationSentinelOneResource, &integrationSentinelOneResourceModel{}},
 	"msdefender":   {NewIntegrationMsDefenderResource, &integrationMsDefenderResourceModel{}},
+	// Device import, fleet scans and remediation (the import is required at organization scope).
+	"ms_intune": {NewIntegrationMsIntuneResource, &integrationMsIntuneResourceModel{}},
 }
 
 func TestOrgScopedIntegrationSchemas(t *testing.T) {

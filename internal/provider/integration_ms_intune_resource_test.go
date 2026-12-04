@@ -51,6 +51,27 @@ func TestIntegrationMsIntuneGetConfigurationOptions_Options(t *testing.T) {
 	}
 }
 
+// An organization integration must import its devices; a space integration need not.
+func TestIntegrationMsIntuneValidateOrgScope(t *testing.T) {
+	for _, tc := range []struct {
+		name    string
+		orgID   types.String
+		imports types.Bool
+		wantErr bool
+	}{
+		{name: "space, no import", orgID: types.StringNull(), imports: types.BoolValue(false)},
+		{name: "org, import", orgID: types.StringValue("my-org"), imports: types.BoolValue(true)},
+		{name: "org, no import", orgID: types.StringValue("my-org"), imports: types.BoolValue(false), wantErr: true},
+		{name: "org, import unset", orgID: types.StringValue("my-org"), imports: types.BoolNull(), wantErr: true},
+		{name: "org, import unknown", orgID: types.StringValue("my-org"), imports: types.BoolUnknown()},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			diags := validateIntegrationMsIntuneOrgScope(&integrationMsIntuneResourceModel{OrgID: tc.orgID, ImportDevices: tc.imports})
+			assert.Equal(t, tc.wantErr, diags.HasError(), diags)
+		})
+	}
+}
+
 func TestAccMsIntuneIntegrationResource(t *testing.T) {
 	resource.Test(t, resource.TestCase{
 		PreCheck:                 func() { testAccPreCheck(t) },
