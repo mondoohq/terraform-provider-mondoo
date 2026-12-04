@@ -65,7 +65,7 @@ Managing channels needs a role on the organization or the platform, also for the
 				PlanModifiers:       []planmodifier.String{stringplanmodifier.UseStateForUnknown()},
 			},
 			"subject_mrn": schema.StringAttribute{
-				MarkdownDescription: "MRN of the team or the person the channel belongs to.",
+				MarkdownDescription: "MRN of the team (`mondoo_team`) or the person (`mondoo_person`) the channel belongs to.",
 				Required:            true,
 				Validators: []validator.String{
 					stringvalidator.RegexMatches(regexp.MustCompile(`^//captain\.api\.mondoo\.app/`), "must be a team or person MRN"),
