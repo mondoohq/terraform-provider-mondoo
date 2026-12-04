@@ -13,11 +13,13 @@ import (
 
 // OwnerPayload is one owner of a resource as the owners query returns it.
 type OwnerPayload struct {
-	Type      mondoov1.OwnerType
-	Ref       mondoov1.String
-	PersonMrn *mondoov1.String
-	Source    mondoov1.String
-	Direct    mondoov1.Boolean
+	Type   mondoov1.OwnerType
+	Ref    mondoov1.String
+	Source mondoov1.String
+	// IntegrationMrn is set when an integration set the owner. The API returns
+	// such an owner with source MANUAL.
+	IntegrationMrn *mondoov1.String
+	Direct         mondoov1.Boolean
 }
 
 // ownerQuery names one resource whose owners are read: resourceMrn is empty

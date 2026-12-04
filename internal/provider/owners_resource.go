@@ -46,7 +46,6 @@ type OwnersResourceModel struct {
 	ScopeMrn     types.String `tfsdk:"scope_mrn"`
 	Teams        types.Set    `tfsdk:"teams"`
 	People       types.Set    `tfsdk:"people"`
-	PersonMrns   types.Map    `tfsdk:"person_mrns"`
 }
 
 // ownedResourceTypes are the resource types this resource manages. A case's
@@ -60,9 +59,14 @@ var ownedResourceTypes = []string{
 	string(mondoov1.OwnedResourceTypeFinding),
 }
 
-// ownerSourceAnnotation marks an owner set by an asset's mondoo.com/owners
-// annotation. setOwners never changes those, so they stay out of the state.
-const ownerSourceAnnotation = "ANNOTATION"
+const (
+	// ownerSourceManual marks an owner set through the API or the console.
+	ownerSourceManual = "MANUAL"
+	// ownerSourceAnnotation marks an owner set by an asset's
+	// mondoo.com/owners annotation. While an asset has one, the API does not
+	// return the owners set through it.
+	ownerSourceAnnotation = "ANNOTATION"
+)
 
 func (r *OwnersResource) Metadata(_ context.Context, req resource.MetadataRequest, resp *resource.MetadataResponse) {
 	resp.TypeName = req.ProviderTypeName + "_owners"
@@ -76,9 +80,11 @@ Owners are set on an organization, a space, a workspace, an asset, a finding or 
 
 Being an owner grants no permission. To let a team act on a resource, bind it a role with ` + "`mondoo_iam_binding`" + `.
 
-This resource is authoritative: it sets the full list of owners of the resource, and destroying it removes them. Owners set by an asset's ` + "`mondoo.com/owners`" + ` annotation are not changed and are not part of the state.
+This resource is authoritative: it sets the full list of owners of the resource, and destroying it removes them. Owners set by an asset's ` + "`mondoo.com/owners`" + ` annotation or by an integration are not changed and are not part of the state. An integration's owner applies only while the asset has none set here. While an asset has owners from the annotation, those apply instead of the ones set here, and changes made outside Terraform to the ones set here are not detected.
 
-A person is named by email, and need not be a Mondoo user: Mondoo keeps a record of each person in the organization. Unless the instance skips consent, Mondoo messages a person only at an address they verified.`,
+Do not manage the same resource with ` + "`mondoo_owners`" + ` and ` + "`mondoo_resource_contacts`" + `: ownership replaces resource contacts, and the two can overwrite each other.
+
+A person is named by email, and need not be a Mondoo user: Mondoo keeps a record of each person in the organization. Naming someone who is not one of the organization's people yet adds them, which needs a role on the organization or the platform; a service account with a role on a space only can name people who are already there. Unless the instance skips consent, Mondoo messages a person only at an address they verified.`,
 
 		Attributes: map[string]schema.Attribute{
 			"resource_type": schema.StringAttribute{
@@ -120,11 +126,6 @@ A person is named by email, and need not be a Mondoo user: Mondoo keeps a record
 				Validators: []validator.Set{
 					setvalidator.ValueStringsAre(stringvalidator.RegexMatches(regexp.MustCompile(`^[^@\s]+@[^@\s]+$`), "must be an email address")),
 				},
-			},
-			"person_mrns": schema.MapAttribute{
-				MarkdownDescription: "The MRN of each person in `people`, by email address as Mondoo stores it (lowercased). Use it to add a contact channel to a person with `mondoo_contact_channel`.",
-				Computed:            true,
-				ElementType:         types.StringType,
 			},
 		},
 	}
@@ -220,15 +221,23 @@ func (r *OwnersResource) apply(ctx context.Context, data *OwnersResourceModel) d
 	return diags
 }
 
-// reconcile updates teams, people and person_mrns from the owners the API
-// returned. Configured spellings are kept: an email that differs only in
-// case is the same person, and a set that is null in the config stays null
-// while it has no members.
+// reconcile updates teams and people from the owners the API returned.
+// Configured spellings are kept: an email that differs only in case is the
+// same person, and a set that is null in the config stays null while it has no
+// members.
+//
+// Annotation owners hide the ones set through the API, so when there are any
+// the model is left as it is: the API does not tell what is stored.
 func (m *OwnersResourceModel) reconcile(owners []OwnerPayload) {
 	var teams, people []string
-	personMrns := map[string]attr.Value{}
 	for _, o := range owners {
-		if string(o.Source) == ownerSourceAnnotation || !bool(o.Direct) {
+		if !bool(o.Direct) {
+			continue
+		}
+		if string(o.Source) == ownerSourceAnnotation {
+			return
+		}
+		if string(o.Source) != ownerSourceManual || o.IntegrationMrn != nil {
 			continue
 		}
 		switch o.Type {
@@ -236,14 +245,10 @@ func (m *OwnersResourceModel) reconcile(owners []OwnerPayload) {
 			teams = append(teams, string(o.Ref))
 		case mondoov1.OwnerTypePerson:
 			people = append(people, string(o.Ref))
-			if o.PersonMrn != nil && *o.PersonMrn != "" {
-				personMrns[strings.ToLower(string(o.Ref))] = types.StringValue(string(*o.PersonMrn))
-			}
 		}
 	}
 	m.Teams = reconcileStringSet(m.Teams, teams, false)
 	m.People = reconcileStringSet(m.People, people, true)
-	m.PersonMrns = types.MapValueMust(types.StringType, personMrns)
 }
 
 // reconcileStringSet returns the set the server holds, spelled as configured
@@ -298,6 +303,10 @@ func (r *OwnersResource) Read(ctx context.Context, req resource.ReadRequest, res
 		return
 	}
 	owners, err := r.client.GetOwners(ctx, data.query())
+	if isNotFoundError(err) {
+		resp.State.RemoveResource(ctx)
+		return
+	}
 	if err != nil {
 		resp.Diagnostics.AddError("Failed to read owners", err.Error())
 		return
@@ -325,7 +334,7 @@ func (r *OwnersResource) Delete(ctx context.Context, req resource.DeleteRequest,
 	if resp.Diagnostics.HasError() {
 		return
 	}
-	if err := r.client.SetOwners(ctx, data.query(), nil); err != nil {
+	if err := r.client.SetOwners(ctx, data.query(), nil); err != nil && !isNotFoundError(err) {
 		resp.Diagnostics.AddError("Failed to remove owners", err.Error())
 	}
 }

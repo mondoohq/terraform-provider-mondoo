@@ -54,7 +54,9 @@ func (r *ContactChannelResource) Schema(_ context.Context, _ resource.SchemaRequ
 
 Mondoo sends ownership messages, such as escalations of a finding to its owners, to a team's or a person's channels. Unless the instance skips consent, Mondoo emails a new address to verify it and sends nothing else there until it is verified, and an address that unsubscribed gets nothing again.
 
-A team's own email and a person's primary email are channels too, but they are managed on the team (` + "`mondoo_team`" + `) or come from the person's record, not here.`,
+A team's own email and a person's primary email are channels too, but they are managed on the team (` + "`mondoo_team`" + `) or come from the person's record, not here.
+
+Managing channels needs a role on the organization or the platform, also for the channels of a space's team.`,
 
 		Attributes: map[string]schema.Attribute{
 			"mrn": schema.StringAttribute{
@@ -63,7 +65,7 @@ A team's own email and a person's primary email are channels too, but they are m
 				PlanModifiers:       []planmodifier.String{stringplanmodifier.UseStateForUnknown()},
 			},
 			"subject_mrn": schema.StringAttribute{
-				MarkdownDescription: "MRN of the team or the person the channel belongs to. A person's MRN is in `mondoo_owners`' `person_mrns`.",
+				MarkdownDescription: "MRN of the team or the person the channel belongs to.",
 				Required:            true,
 				Validators: []validator.String{
 					stringvalidator.RegexMatches(regexp.MustCompile(`^//captain\.api\.mondoo\.app/`), "must be a team or person MRN"),
@@ -71,12 +73,12 @@ A team's own email and a person's primary email are channels too, but they are m
 				PlanModifiers: []planmodifier.String{stringplanmodifier.RequiresReplace()},
 			},
 			"email": schema.StringAttribute{
-				MarkdownDescription: "The email address. Mondoo stores it lowercased.",
+				MarkdownDescription: "The email address. Compared without case: Mondoo stores it lowercased.",
 				Required:            true,
 				Validators: []validator.String{
 					stringvalidator.RegexMatches(regexp.MustCompile(`^[^@\s]+@[^@\s]+$`), "must be an email address"),
 				},
-				PlanModifiers: []planmodifier.String{stringplanmodifier.RequiresReplace()},
+				PlanModifiers: []planmodifier.String{stringplanmodifier.RequiresReplaceIf(emailChanged, "Another address is another channel.", "Another address is another channel.")},
 			},
 			"verified": schema.BoolAttribute{
 				MarkdownDescription: "Whether the address was verified. For a person, verifying is also their consent to the organization's messages.",
@@ -103,6 +105,12 @@ func (r *ContactChannelResource) Configure(_ context.Context, req resource.Confi
 		return
 	}
 	r.client = client
+}
+
+// emailChanged replaces the channel only for another address, not for another
+// spelling of the same one.
+func emailChanged(_ context.Context, req planmodifier.StringRequest, resp *stringplanmodifier.RequiresReplaceIfFuncResponse) {
+	resp.RequiresReplace = !strings.EqualFold(req.StateValue.ValueString(), req.PlanValue.ValueString())
 }
 
 // setFromPayload copies the channel into the model. The configured email is
@@ -155,11 +163,24 @@ func (r *ContactChannelResource) Read(ctx context.Context, req resource.ReadRequ
 	resp.Diagnostics.Append(resp.State.Set(ctx, &data)...)
 }
 
-// Update is never called with a change: every configurable attribute
-// replaces the channel.
+// Update only takes another spelling of the same address into the state: any
+// other change replaces the channel.
 func (r *ContactChannelResource) Update(ctx context.Context, req resource.UpdateRequest, resp *resource.UpdateResponse) {
 	var data ContactChannelResourceModel
 	resp.Diagnostics.Append(req.Plan.Get(ctx, &data)...)
+	if resp.Diagnostics.HasError() {
+		return
+	}
+	ch, err := r.client.GetContactChannel(ctx, data.SubjectMrn.ValueString(), data.Mrn.ValueString())
+	if err != nil {
+		resp.Diagnostics.AddError("Failed to read contact channel", err.Error())
+		return
+	}
+	if ch == nil {
+		resp.Diagnostics.AddError("Contact channel not found", fmt.Sprintf("%s was removed outside Terraform", data.Mrn.ValueString()))
+		return
+	}
+	data.setFromPayload(*ch)
 	resp.Diagnostics.Append(resp.State.Set(ctx, &data)...)
 }
 
@@ -189,6 +210,10 @@ func (r *ContactChannelResource) ImportState(ctx context.Context, req resource.I
 	}
 	if ch == nil {
 		resp.Diagnostics.AddError("Contact channel not found", fmt.Sprintf("%s has no channel %s", subject, req.ID))
+		return
+	}
+	if ch.Primary {
+		resp.Diagnostics.AddError("Cannot import a primary email", fmt.Sprintf("%s is the subject's own email, which cannot be removed here. Manage a team's email with mondoo_team.", req.ID))
 		return
 	}
 	data := ContactChannelResourceModel{SubjectMrn: types.StringValue(subject), Email: types.StringNull()}

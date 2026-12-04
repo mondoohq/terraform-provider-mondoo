@@ -5,14 +5,65 @@ package provider
 
 import (
 	"context"
+	"fmt"
 	"testing"
 
+	"github.com/hashicorp/terraform-plugin-testing/helper/resource"
+	"github.com/hashicorp/terraform-plugin-testing/plancheck"
+	"github.com/hashicorp/terraform-plugin-testing/terraform"
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
 )
 
 const testChannel = `{"mrn":"//captain.api.mondoo.app/spaces/s1/teams/ops/contactchannels/c1","kind":"EMAIL",
 	"target":{"address":"oncall@example.com"},"verified":false,"doNotUse":false,"primary":false}`
+
+func TestAccContactChannelResource(t *testing.T) {
+	config := func(email string) string {
+		return fmt.Sprintf(`
+resource "mondoo_team" "ops" {
+  name      = "contact-channel-test-ops"
+  scope_mrn = %q
+}
+
+resource "mondoo_contact_channel" "oncall" {
+  subject_mrn = mondoo_team.ops.mrn
+  email       = %q
+}
+`, accSpace.MRN(), email)
+	}
+	resource.Test(t, resource.TestCase{
+		PreCheck:                 func() { testAccPreCheck(t) },
+		ProtoV6ProviderFactories: testAccProtoV6ProviderFactories,
+		Steps: []resource.TestStep{
+			{
+				Config: config("oncall@example.com"),
+				Check: resource.ComposeAggregateTestCheckFunc(
+					resource.TestCheckResourceAttrSet("mondoo_contact_channel.oncall", "mrn"),
+					resource.TestCheckResourceAttr("mondoo_contact_channel.oncall", "email", "oncall@example.com"),
+					resource.TestCheckResourceAttr("mondoo_contact_channel.oncall", "do_not_use", "false"),
+				),
+			},
+			{
+				ResourceName:                         "mondoo_contact_channel.oncall",
+				ImportState:                          true,
+				ImportStateVerify:                    true,
+				ImportStateVerifyIdentifierAttribute: "mrn",
+				ImportStateIdFunc: func(s *terraform.State) (string, error) {
+					return s.RootModule().Resources["mondoo_contact_channel.oncall"].Primary.Attributes["mrn"], nil
+				},
+			},
+			// Another spelling of the address is the same channel.
+			{
+				Config: config("OnCall@example.com"),
+				ConfigPlanChecks: resource.ConfigPlanChecks{PreApply: []plancheck.PlanCheck{
+					plancheck.ExpectResourceAction("mondoo_contact_channel.oncall", plancheck.ResourceActionUpdate),
+				}},
+				Check: resource.TestCheckResourceAttr("mondoo_contact_channel.oncall", "email", "OnCall@example.com"),
+			},
+		},
+	})
+}
 
 func TestContactChannelRequests(t *testing.T) {
 	ctx := context.Background()

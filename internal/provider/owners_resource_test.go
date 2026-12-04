@@ -35,10 +35,6 @@ func TestAccOwnersResource(t *testing.T) {
 					// The configured spelling stays; Mondoo stores the address lowercased.
 					resource.TestCheckResourceAttr("mondoo_owners.test", "people.#", "1"),
 					resource.TestCheckResourceAttr("mondoo_owners.test", "people.0", "Owner-One@example.com"),
-					resource.TestCheckResourceAttrSet("mondoo_owners.test", "person_mrns.owner-one@example.com"),
-					// The person can be reached at a second address.
-					resource.TestCheckResourceAttrSet("mondoo_contact_channel.oncall", "mrn"),
-					resource.TestCheckResourceAttr("mondoo_contact_channel.oncall", "email", "oncall@example.com"),
 				),
 			},
 			// The team alone: the person is no longer an owner.
@@ -47,7 +43,6 @@ func TestAccOwnersResource(t *testing.T) {
 				Check: resource.ComposeAggregateTestCheckFunc(
 					resource.TestCheckResourceAttr("mondoo_owners.test", "teams.#", "1"),
 					resource.TestCheckResourceAttr("mondoo_owners.test", "people.#", "0"),
-					resource.TestCheckResourceAttr("mondoo_owners.test", "person_mrns.%", "0"),
 				),
 			},
 			{
@@ -65,18 +60,8 @@ func TestAccOwnersResource(t *testing.T) {
 	})
 }
 
-// testAccOwnersConfig makes a space owned by teams and people. While someone
-// is in people, the first person also gets a second address.
+// testAccOwnersConfig makes a space owned by teams and people.
 func testAccOwnersConfig(orgID, teams, people string) string {
-	channel := ""
-	if people != "[]" {
-		channel = `
-resource "mondoo_contact_channel" "oncall" {
-  subject_mrn = values(mondoo_owners.test.person_mrns)[0]
-  email       = "oncall@example.com"
-}
-`
-	}
 	return fmt.Sprintf(`
 resource "mondoo_space" "owned" {
   org_id = %[1]q
@@ -94,18 +79,63 @@ resource "mondoo_owners" "test" {
   teams         = %[2]s
   people        = %[3]s
 }
-%[4]s`, orgID, teams, people, channel)
+`, orgID, teams, people)
+}
+
+func TestAccOwnersResourceFinding(t *testing.T) {
+	const cve = "//vadvisor.api.mondoo.app/cves/CVE-2024-12797"
+	config := func(teams string) string {
+		return fmt.Sprintf(`
+resource "mondoo_team" "a" {
+  name      = "owners-test-finding-a"
+  scope_mrn = %[1]q
+}
+
+resource "mondoo_team" "b" {
+  name      = "owners-test-finding-b"
+  scope_mrn = %[1]q
+}
+
+resource "mondoo_owners" "finding" {
+  resource_type = "FINDING"
+  resource_mrn  = %[2]q
+  scope_mrn     = %[1]q
+  teams         = %[3]s
+}
+`, accSpace.MRN(), cve, teams)
+	}
+	resource.Test(t, resource.TestCase{
+		PreCheck:                 func() { testAccPreCheck(t) },
+		ProtoV6ProviderFactories: testAccProtoV6ProviderFactories,
+		Steps: []resource.TestStep{
+			{
+				Config: config(`[mondoo_team.a.mrn]`),
+				Check:  resource.TestCheckResourceAttrPair("mondoo_owners.finding", "teams.0", "mondoo_team.a", "mrn"),
+			},
+			{
+				Config: config(`[mondoo_team.a.mrn, mondoo_team.b.mrn]`),
+				Check:  resource.TestCheckResourceAttr("mondoo_owners.finding", "teams.#", "2"),
+			},
+			{
+				ResourceName:                         "mondoo_owners.finding",
+				ImportState:                          true,
+				ImportStateVerify:                    true,
+				ImportStateVerifyIdentifierAttribute: "resource_mrn",
+				ImportStateId:                        "FINDING|" + cve + "|" + accSpace.MRN(),
+			},
+		},
+	})
 }
 
 func TestOwnersRequests(t *testing.T) {
 	ctx := context.Background()
 
 	c, got := newGraphqlTestClient(t, `{"data":{"owners":[{"owners":[
-		{"type":"TEAM","ref":"//captain.api.mondoo.app/spaces/s1/teams/ops","personMrn":null,"source":"MANUAL","direct":true},
-		{"type":"PERSON","ref":"jane@example.com","personMrn":"//captain.api.mondoo.app/organizations/o1/shadowusers/p1","source":"MANUAL","direct":true}]}]}}`)
+		{"type":"TEAM","ref":"//captain.api.mondoo.app/spaces/s1/teams/ops","source":"MANUAL","integrationMrn":null,"direct":true},
+		{"type":"PERSON","ref":"jane@example.com","source":"MANUAL","integrationMrn":null,"direct":true}]}]}}`)
 	owners, err := c.GetOwners(ctx, ownerQuery{resourceType: mondoov1.OwnedResourceTypeFinding, resourceMrn: "//vadvisor.api.mondoo.app/cves/CVE-2024-1234", scopeMrn: "//captain.api.mondoo.app/spaces/s1"})
 	require.NoError(t, err)
-	assert.Equal(t, `query($effective:Boolean!$queries:[OwnerQueryInput!]!){owners(queries: $queries, effective: $effective){owners{type,ref,personMrn,source,direct}}}`, got.Query)
+	assert.Equal(t, `query($effective:Boolean!$queries:[OwnerQueryInput!]!){owners(queries: $queries, effective: $effective){owners{type,ref,source,integrationMrn,direct}}}`, got.Query)
 	assert.JSONEq(t, `false`, string(got.Variables["effective"]), "only the resource's own owners")
 	assert.JSONEq(t, `[{"resourceType":"FINDING","resourceMrn":"//vadvisor.api.mondoo.app/cves/CVE-2024-1234","scopeMrn":"//captain.api.mondoo.app/spaces/s1"}]`, string(got.Variables["queries"]))
 	require.Len(t, owners, 2)
@@ -129,23 +159,29 @@ func TestOwnersReconcile(t *testing.T) {
 		}
 		return types.SetValueMust(types.StringType, elems)
 	}
-	person := func(email, mrn string) OwnerPayload {
-		m := mondoov1.String(mrn)
-		return OwnerPayload{Type: mondoov1.OwnerTypePerson, Ref: mondoov1.String(email), PersonMrn: &m, Source: "MANUAL", Direct: true}
+	person := func(email string) OwnerPayload {
+		return OwnerPayload{Type: mondoov1.OwnerTypePerson, Ref: mondoov1.String(email), Source: "MANUAL", Direct: true}
 	}
 	team := OwnerPayload{Type: mondoov1.OwnerTypeTeam, Ref: "//captain.api.mondoo.app/spaces/s1/teams/ops", Source: "MANUAL", Direct: true}
+	integration := mondoov1.String("//integration.api.mondoo.app/spaces/s1/integrations/i1")
+	fromDevice := person("device-user@example.com")
+	fromDevice.IntegrationMrn = &integration
 	annotated := OwnerPayload{Type: mondoov1.OwnerTypeTeam, Ref: "//captain.api.mondoo.app/spaces/s1/teams/from-annotation", Source: "ANNOTATION", Direct: true}
 	inherited := OwnerPayload{Type: mondoov1.OwnerTypeTeam, Ref: "//captain.api.mondoo.app/organizations/o1/teams/org", Source: "MANUAL", Direct: false}
 
 	m := OwnersResourceModel{Teams: set(string(team.Ref)), People: set("Jane@Example.com")}
-	m.reconcile([]OwnerPayload{team, person("jane@example.com", "//su/jane"), annotated, inherited})
-	assert.Equal(t, set(string(team.Ref)), m.Teams, "annotation and inherited owners stay out")
+	m.reconcile([]OwnerPayload{team, person("jane@example.com"), fromDevice, inherited})
+	assert.Equal(t, set(string(team.Ref)), m.Teams, "integration and inherited owners stay out")
 	assert.Equal(t, set("Jane@Example.com"), m.People, "the configured spelling is kept")
-	assert.Equal(t, types.MapValueMust(types.StringType, map[string]attr.Value{"jane@example.com": types.StringValue("//su/jane")}), m.PersonMrns)
 
 	// An owner added outside Terraform shows up, so the next plan removes it.
-	m.reconcile([]OwnerPayload{team, person("jane@example.com", "//su/jane"), person("bob@example.com", "//su/bob")})
+	m.reconcile([]OwnerPayload{team, person("jane@example.com"), person("bob@example.com")})
 	assert.Equal(t, set("Jane@Example.com", "bob@example.com"), m.People)
+
+	// Annotation owners hide the stored ones: what is known of those stays.
+	before := m
+	m.reconcile([]OwnerPayload{annotated})
+	assert.Equal(t, before, m)
 
 	// Unset sets stay null while the resource has no such owners.
 	m = OwnersResourceModel{Teams: set(string(team.Ref)), People: types.SetNull(types.StringType)}

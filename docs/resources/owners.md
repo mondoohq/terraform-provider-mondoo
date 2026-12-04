@@ -6,8 +6,9 @@ description: |-
   Manages the owners of a Mondoo resource: the teams and people responsible for it.
   Owners are set on an organization, a space, a workspace, an asset, a finding or the platform. A resource without owners of its own inherits those of its parents: an asset those of its space, a space those of its organization. A finding's owners apply in a scope: an asset, a space, an organization or the platform.
   Being an owner grants no permission. To let a team act on a resource, bind it a role with mondoo_iam_binding.
-  This resource is authoritative: it sets the full list of owners of the resource, and destroying it removes them. Owners set by an asset's mondoo.com/owners annotation are not changed and are not part of the state.
-  A person is named by email, and need not be a Mondoo user: Mondoo keeps a record of each person in the organization. Unless the instance skips consent, Mondoo messages a person only at an address they verified.
+  This resource is authoritative: it sets the full list of owners of the resource, and destroying it removes them. Owners set by an asset's mondoo.com/owners annotation or by an integration are not changed and are not part of the state. An integration's owner applies only while the asset has none set here. While an asset has owners from the annotation, those apply instead of the ones set here, and changes made outside Terraform to the ones set here are not detected.
+  Do not manage the same resource with mondoo_owners and mondoo_resource_contacts: ownership replaces resource contacts, and the two can overwrite each other.
+  A person is named by email, and need not be a Mondoo user: Mondoo keeps a record of each person in the organization. Naming someone who is not one of the organization's people yet adds them, which needs a role on the organization or the platform; a service account with a role on a space only can name people who are already there. Unless the instance skips consent, Mondoo messages a person only at an address they verified.
 ---
 
 # mondoo_owners (Resource)
@@ -18,9 +19,11 @@ Owners are set on an organization, a space, a workspace, an asset, a finding or 
 
 Being an owner grants no permission. To let a team act on a resource, bind it a role with `mondoo_iam_binding`.
 
-This resource is authoritative: it sets the full list of owners of the resource, and destroying it removes them. Owners set by an asset's `mondoo.com/owners` annotation are not changed and are not part of the state.
+This resource is authoritative: it sets the full list of owners of the resource, and destroying it removes them. Owners set by an asset's `mondoo.com/owners` annotation or by an integration are not changed and are not part of the state. An integration's owner applies only while the asset has none set here. While an asset has owners from the annotation, those apply instead of the ones set here, and changes made outside Terraform to the ones set here are not detected.
 
-A person is named by email, and need not be a Mondoo user: Mondoo keeps a record of each person in the organization. Unless the instance skips consent, Mondoo messages a person only at an address they verified.
+Do not manage the same resource with `mondoo_owners` and `mondoo_resource_contacts`: ownership replaces resource contacts, and the two can overwrite each other.
+
+A person is named by email, and need not be a Mondoo user: Mondoo keeps a record of each person in the organization. Naming someone who is not one of the organization's people yet adds them, which needs a role on the organization or the platform; a service account with a role on a space only can name people who are already there. Unless the instance skips consent, Mondoo messages a person only at an address they verified.
 
 ## Example Usage
 
@@ -71,10 +74,6 @@ resource "mondoo_owners" "openssl_cve" {
 - `resource_mrn` (String) MRN of the resource. Required for every type except `PLATFORM`. For `FINDING`, a check, CVE, advisory, software or third-party finding MRN; software is owned across all its versions.
 - `scope_mrn` (String) For `FINDING` only, and required there: the asset, space, organization or platform MRN the owners apply in.
 - `teams` (Set of String) MRNs of the teams that own the resource: teams of the resource's organization or of one of its spaces, or platform teams. A space team owns only its own space and what is in it.
-
-### Read-Only
-
-- `person_mrns` (Map of String) The MRN of each person in `people`, by email address as Mondoo stores it (lowercased). Use it to add a contact channel to a person with `mondoo_contact_channel`.
 
 ## Import
 
