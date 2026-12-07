@@ -306,10 +306,10 @@ func (r *integrationGcpServerlessResource) Schema(ctx context.Context, req resou
 						ElementType:         types.StringType,
 					},
 					"scan_schedule_hours": schema.Int32Attribute{
-						MarkdownDescription: "How often (in hours) the deployed scanner runs a scan. Must be between 1 and 23.",
+						MarkdownDescription: "How often (in hours) the deployed scanner runs a scan. Must be between 1 and 24.",
 						Optional:            true,
 						Validators: []validator.Int32{
-							int32validator.Between(1, 23),
+							int32validator.Between(1, 24),
 						},
 					},
 					"propagate_project_tags": schema.BoolAttribute{

@@ -151,7 +151,7 @@ Optional:
 - `excluded_tags_filter` (Map of String) Resource exclude filter: resources whose tags match at least one of these key-value pairs are skipped, even if they match the include filter. A value of `*` matches any value for that tag key. Does not select projects; see `project_tags`.
 - `project_tags` (Map of String) Tag key to tag value. Only projects that carry at least one of these tags are scanned; when empty, every discovered project is scanned. Keys and values are glob patterns where `*` matches any run of characters, and a value may be a comma-separated list of patterns. A value of `*` matches any value of the key.
 - `propagate_project_tags` (Boolean) When true, the GCP project tags are propagated to all assets discovered under the project.
-- `scan_schedule_hours` (Number) How often (in hours) the deployed scanner runs a scan. Must be between 1 and 23.
+- `scan_schedule_hours` (Number) How often (in hours) the deployed scanner runs a scan. Must be between 1 and 24.
 - `tags_filter` (Map of String) Resource include filter: when not empty, only resources whose tags match at least one of these key-value pairs are scanned. A value of `*` matches any value for that tag key. Does not select projects; see `project_tags`.
 
 ## Import
