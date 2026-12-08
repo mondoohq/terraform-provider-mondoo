@@ -163,3 +163,61 @@ func (c *ExtendedGqlClient) DeleteContactChannel(ctx context.Context, channelMrn
 	variables := map[string]interface{}{"mrn": mondoov1.String(channelMrn)}
 	return c.Mutate(ctx, &mutation, nil, variables)
 }
+
+// CreatePersonInput finds or creates an organization's person.
+type CreatePersonInput struct {
+	ScopeMrn mondoov1.String `json:"scopeMrn"`
+	Email    mondoov1.String `json:"email"`
+	// Name nil leaves the name of a person who already exists.
+	Name *mondoov1.String `json:"name,omitempty"`
+}
+
+// UpdatePersonInput changes a person's name. An empty name removes it.
+type UpdatePersonInput struct {
+	Mrn  mondoov1.String `json:"mrn"`
+	Name mondoov1.String `json:"name"`
+}
+
+// PersonPayload is an organization's record of a person.
+type PersonPayload struct {
+	Mrn      mondoov1.String
+	ScopeMrn mondoov1.String
+	Email    mondoov1.String
+	Name     *mondoov1.String
+}
+
+// CreatePerson finds or creates the person for an email address.
+func (c *ExtendedGqlClient) CreatePerson(ctx context.Context, input CreatePersonInput) (PersonPayload, error) {
+	var mutation struct {
+		CreatePerson PersonPayload `graphql:"createPerson(input: $input)"`
+	}
+	err := c.Mutate(ctx, &mutation, input, nil)
+	return mutation.CreatePerson, err
+}
+
+// GetPerson reads a person as the organization entered them.
+func (c *ExtendedGqlClient) GetPerson(ctx context.Context, mrn string) (PersonPayload, error) {
+	var query struct {
+		Person PersonPayload `graphql:"person(mrn: $mrn)"`
+	}
+	err := c.Query(ctx, &query, map[string]interface{}{"mrn": mondoov1.String(mrn)})
+	return query.Person, err
+}
+
+// UpdatePerson changes a person's name.
+func (c *ExtendedGqlClient) UpdatePerson(ctx context.Context, input UpdatePersonInput) (PersonPayload, error) {
+	var mutation struct {
+		UpdatePerson PersonPayload `graphql:"updatePerson(input: $input)"`
+	}
+	err := c.Mutate(ctx, &mutation, input, nil)
+	return mutation.UpdatePerson, err
+}
+
+// DeletePerson deletes a person and their channels. The API refuses while the
+// person owns anything.
+func (c *ExtendedGqlClient) DeletePerson(ctx context.Context, mrn string) error {
+	var mutation struct {
+		DeletePerson bool `graphql:"deletePerson(mrn: $mrn)"`
+	}
+	return c.Mutate(ctx, &mutation, nil, map[string]interface{}{"mrn": mondoov1.String(mrn)})
+}

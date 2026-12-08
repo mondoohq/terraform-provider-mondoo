@@ -25,6 +25,9 @@ const (
 	fakeSpace = "//captain.api.mondoo.app/spaces/s1"
 	fakeAsset = "//assets.api.mondoo.app/spaces/s1/assets/a1"
 	fakeTeam  = fakeSpace + "/teams/ops"
+	fakeOrg   = "//captain.api.mondoo.app/organizations/o1"
+	// The fake's person MRNs end in the email.
+	fakePeople = fakeOrg + "/shadowusers/"
 )
 
 type fakeOwner struct{ kind, ref, source string }
@@ -41,6 +44,11 @@ type fakeOwnership struct {
 	sync.Mutex
 	owners   []fakeOwner
 	channels []fakeChannel
+	// people holds each person's name by email. Naming someone as an owner
+	// adds them.
+	people map[string]string
+	// added counts the channels ever added.
+	added int
 	// fail, when set, is the error every owners request gets.
 	fail string
 }
@@ -55,6 +63,9 @@ func (f *fakeOwnership) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 				Owners     []struct{ Type, Ref, Email string }
 				SubjectMrn string
 				Target     struct{ Email struct{ Address string } }
+				Mrn        string
+				Email      string
+				Name       *string
 			}
 			SubjectMrn string
 			Mrn        string
@@ -80,9 +91,38 @@ func (f *fakeOwnership) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 		data("setOwners", true)
 	case strings.Contains(req.Query, "owners("):
 		data("owners", []any{map[string]any{"owners": f.visibleOwners()}})
+	case strings.Contains(req.Query, "createPerson("):
+		email := strings.ToLower(in.Email)
+		f.addPerson(email)
+		if in.Name != nil && *in.Name != "" {
+			f.people[email] = *in.Name
+		}
+		data("createPerson", f.person(email))
+	case strings.Contains(req.Query, "updatePerson("):
+		email := strings.TrimPrefix(in.Mrn, fakePeople)
+		f.people[email] = *in.Name
+		data("updatePerson", f.person(email))
+	case strings.Contains(req.Query, "deletePerson("):
+		email := strings.TrimPrefix(req.Variables.Mrn, fakePeople)
+		for _, o := range f.owners {
+			if o.ref == email {
+				failed("rpc error: code = FailedPrecondition desc = this person still owns resources")
+				return
+			}
+		}
+		delete(f.people, email)
+		data("deletePerson", true)
+	case strings.Contains(req.Query, "person("):
+		email := strings.TrimPrefix(req.Variables.Mrn, fakePeople)
+		if _, ok := f.people[email]; !ok {
+			failed("rpc error: code = NotFound desc = ShadowUser not found")
+			return
+		}
+		data("person", f.person(email))
 	case strings.Contains(req.Query, "addContactChannel("):
+		f.added++
 		c := fakeChannel{
-			mrn:     fmt.Sprintf("%s/contactchannels/c%d", in.SubjectMrn, len(f.channels)+1),
+			mrn:     fmt.Sprintf("%s/contactchannels/c%d", in.SubjectMrn, f.added),
 			subject: in.SubjectMrn,
 			address: strings.ToLower(in.Target.Email.Address),
 		}
@@ -109,6 +149,23 @@ func (f *fakeOwnership) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 	}
 }
 
+func (f *fakeOwnership) addPerson(email string) {
+	if f.people == nil {
+		f.people = map[string]string{}
+	}
+	if _, ok := f.people[email]; !ok {
+		f.people[email] = ""
+	}
+}
+
+func (f *fakeOwnership) person(email string) map[string]any {
+	v := map[string]any{"mrn": fakePeople + email, "scopeMrn": fakeOrg, "email": email, "name": nil}
+	if name := f.people[email]; name != "" {
+		v["name"] = name
+	}
+	return v
+}
+
 func (c fakeChannel) json() map[string]any {
 	return map[string]any{
 		"mrn": c.mrn, "kind": "EMAIL", "target": map[string]any{"address": c.address},
@@ -127,6 +184,7 @@ func (f *fakeOwnership) setOwners(in []struct{ Type, Ref, Email string }) {
 		ref := o.Ref
 		if o.Type == "PERSON" {
 			ref = strings.ToLower(o.Email)
+			f.addPerson(ref)
 		}
 		owners = append(owners, fakeOwner{o.Type, ref, "MANUAL"})
 	}
