@@ -1,4 +1,4 @@
-// Copyright Mondoo, Inc. 2026
+// Copyright Mondoo, Inc. 2024, 2026
 // SPDX-License-Identifier: BUSL-1.1
 
 package provider
@@ -45,13 +45,18 @@ type exportAwsSecurityHubCredentialModel struct {
 }
 
 func (m ExportAwsSecurityHubResourceModel) GetConfigurationOptions() *mondoov1.AwsSecurityHubExportConfigurationOptionsInput {
-	return &mondoov1.AwsSecurityHubExportConfigurationOptionsInput{
-		Region:          mondoov1.String(m.Region.ValueString()),
-		AwsAccountId:    mondoov1.String(m.AwsAccountID.ValueString()),
-		ProductArn:      mondoov1.String(m.ProductArn.ValueString()),
-		AccessKey:       mondoov1.NewStringPtr(mondoov1.String(m.Credentials.AccessKey.ValueString())),
-		SecretAccessKey: mondoov1.NewStringPtr(mondoov1.String(m.Credentials.SecretKey.ValueString())),
+	opts := &mondoov1.AwsSecurityHubExportConfigurationOptionsInput{
+		Region:       mondoov1.String(m.Region.ValueString()),
+		AwsAccountId: mondoov1.String(m.AwsAccountID.ValueString()),
+		ProductArn:   mondoov1.String(m.ProductArn.ValueString()),
 	}
+	if key := m.Credentials.AccessKey.ValueString(); key != "" {
+		opts.AccessKey = mondoov1.NewStringPtr(mondoov1.String(key))
+	}
+	if secret := m.Credentials.SecretKey.ValueString(); secret != "" {
+		opts.SecretAccessKey = mondoov1.NewStringPtr(mondoov1.String(secret))
+	}
+	return opts
 }
 
 // exportScopeMrn returns the scope to create an export in: scope_mrn when it is
@@ -255,8 +260,8 @@ func (r *ExportAwsSecurityHubResource) ImportState(ctx context.Context, req reso
 		// The API never returns the secret, and the key ID only on the
 		// inline-key path, so both are left for the configuration to supply.
 		Credentials: exportAwsSecurityHubCredentialModel{
-			AccessKey: types.StringValue(""),
-			SecretKey: types.StringValue(""),
+			AccessKey: types.StringNull(),
+			SecretKey: types.StringNull(),
 		},
 	}
 

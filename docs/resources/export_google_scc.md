@@ -37,7 +37,8 @@ resource "mondoo_export_google_scc" "org" {
 
 # Allow this subject in the workload identity pool provider.
 output "mondoo_wif_subject" {
-  value = mondoo_export_google_scc.org.wif_subject
+  description = "OIDC subject Mondoo presents to the workload identity pool provider"
+  value       = mondoo_export_google_scc.org.wif_subject
 }
 ```
 
