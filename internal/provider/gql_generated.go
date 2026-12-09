@@ -6,30 +6,32 @@
 package provider
 
 type ClientIntegrationConfigurationOptions struct {
-	AttackSurfaceConfigurationOptions     AttackSurfaceConfigurationOptions     `graphql:"... on AttackSurfaceConfigurationOptions"`
-	AWSConfigurationOptions               AWSConfigurationOptions               `graphql:"... on AWSConfigurationOptions"`
-	AuditLogExportConfigurationOptions    AuditLogExportConfigurationOptions    `graphql:"... on AuditLogExportConfigurationOptions"`
-	AzureConfigurationOptions             AzureConfigurationOptions             `graphql:"... on AzureConfigurationOptions"`
-	AzureDevopsReposConfigurationOptions  AzureDevopsReposConfigurationOptions  `graphql:"... on AzureDevopsReposConfigurationOptions"`
-	CrowdstrikeFalconConfigurationOptions CrowdstrikeFalconConfigurationOptions `graphql:"... on CrowdstrikeFalconConfigurationOptions"`
-	EmailConfigurationOptions             EmailConfigurationOptions             `graphql:"... on EmailConfigurationOptions"`
-	GcpConfigurationOptions               GcpConfigurationOptions               `graphql:"... on GcpConfigurationOptions"`
-	GcpServerlessConfigurationOptions     GcpServerlessConfigurationOptions     `graphql:"... on GcpServerlessConfigurationOptions"`
-	AwsS3ConfigurationOptions             AwsS3ConfigurationOptions             `graphql:"... on AwsS3ConfigurationOptions"`
-	BigqueryConfigurationOptions          BigqueryConfigurationOptions          `graphql:"... on BigqueryConfigurationOptions"`
-	GithubConfigurationOptions            GithubConfigurationOptions            `graphql:"... on GithubConfigurationOptions"`
-	GitlabConfigurationOptions            GitlabConfigurationOptions            `graphql:"... on GitlabConfigurationOptions"`
-	GcsBucketConfigurationOptions         GcsBucketConfigurationOptions         `graphql:"... on GcsBucketConfigurationOptions"`
-	HostConfigurationOptions              HostConfigurationOptions              `graphql:"... on HostConfigurationOptions"`
-	HostedAwsConfigurationOptions         HostedAwsConfigurationOptions         `graphql:"... on HostedAwsConfigurationOptions"`
-	JiraConfigurationOptions              JiraConfigurationOptions              `graphql:"... on JiraConfigurationOptions"`
-	MicrosoftDefenderConfigurationOptions MicrosoftDefenderConfigurationOptions `graphql:"... on MicrosoftDefenderConfigurationOptions"`
-	Ms365ConfigurationOptions             Ms365ConfigurationOptions             `graphql:"... on Ms365ConfigurationOptions"`
-	MsIntuneConfigurationOptions          MsIntuneConfigurationOptions          `graphql:"... on MsIntuneConfigurationOptions"`
-	SentinelOneConfigurationOptions       SentinelOneConfigurationOptions       `graphql:"... on SentinelOneConfigurationOptions"`
-	ShodanConfigurationOptions            ShodanConfigurationOptions            `graphql:"... on ShodanConfigurationOptions"`
-	SlackConfigurationOptions             SlackConfigurationOptions             `graphql:"... on SlackConfigurationOptions"`
-	ZendeskConfigurationOptions           ZendeskConfigurationOptions           `graphql:"... on ZendeskConfigurationOptions"`
+	AttackSurfaceConfigurationOptions        AttackSurfaceConfigurationOptions        `graphql:"... on AttackSurfaceConfigurationOptions"`
+	AWSConfigurationOptions                  AWSConfigurationOptions                  `graphql:"... on AWSConfigurationOptions"`
+	AwsSecurityHubExportConfigurationOptions AwsSecurityHubExportConfigurationOptions `graphql:"... on AwsSecurityHubExportConfigurationOptions"`
+	AuditLogExportConfigurationOptions       AuditLogExportConfigurationOptions       `graphql:"... on AuditLogExportConfigurationOptions"`
+	AzureConfigurationOptions                AzureConfigurationOptions                `graphql:"... on AzureConfigurationOptions"`
+	AzureDevopsReposConfigurationOptions     AzureDevopsReposConfigurationOptions     `graphql:"... on AzureDevopsReposConfigurationOptions"`
+	CrowdstrikeFalconConfigurationOptions    CrowdstrikeFalconConfigurationOptions    `graphql:"... on CrowdstrikeFalconConfigurationOptions"`
+	EmailConfigurationOptions                EmailConfigurationOptions                `graphql:"... on EmailConfigurationOptions"`
+	GcpConfigurationOptions                  GcpConfigurationOptions                  `graphql:"... on GcpConfigurationOptions"`
+	GcpServerlessConfigurationOptions        GcpServerlessConfigurationOptions        `graphql:"... on GcpServerlessConfigurationOptions"`
+	AwsS3ConfigurationOptions                AwsS3ConfigurationOptions                `graphql:"... on AwsS3ConfigurationOptions"`
+	BigqueryConfigurationOptions             BigqueryConfigurationOptions             `graphql:"... on BigqueryConfigurationOptions"`
+	GithubConfigurationOptions               GithubConfigurationOptions               `graphql:"... on GithubConfigurationOptions"`
+	GitlabConfigurationOptions               GitlabConfigurationOptions               `graphql:"... on GitlabConfigurationOptions"`
+	GoogleSccExportConfigurationOptions      GoogleSccExportConfigurationOptions      `graphql:"... on GoogleSccExportConfigurationOptions"`
+	GcsBucketConfigurationOptions            GcsBucketConfigurationOptions            `graphql:"... on GcsBucketConfigurationOptions"`
+	HostConfigurationOptions                 HostConfigurationOptions                 `graphql:"... on HostConfigurationOptions"`
+	HostedAwsConfigurationOptions            HostedAwsConfigurationOptions            `graphql:"... on HostedAwsConfigurationOptions"`
+	JiraConfigurationOptions                 JiraConfigurationOptions                 `graphql:"... on JiraConfigurationOptions"`
+	MicrosoftDefenderConfigurationOptions    MicrosoftDefenderConfigurationOptions    `graphql:"... on MicrosoftDefenderConfigurationOptions"`
+	Ms365ConfigurationOptions                Ms365ConfigurationOptions                `graphql:"... on Ms365ConfigurationOptions"`
+	MsIntuneConfigurationOptions             MsIntuneConfigurationOptions             `graphql:"... on MsIntuneConfigurationOptions"`
+	SentinelOneConfigurationOptions          SentinelOneConfigurationOptions          `graphql:"... on SentinelOneConfigurationOptions"`
+	ShodanConfigurationOptions               ShodanConfigurationOptions               `graphql:"... on ShodanConfigurationOptions"`
+	SlackConfigurationOptions                SlackConfigurationOptions                `graphql:"... on SlackConfigurationOptions"`
+	ZendeskConfigurationOptions              ZendeskConfigurationOptions              `graphql:"... on ZendeskConfigurationOptions"`
 	// Auto-generated resources
 	AzureDevopsConfigurationOptions     AzureDevopsConfigurationOptions     `graphql:"... on AzureDevopsConfigurationOptions"`
 	GoogleWorkspaceConfigurationOptions GoogleWorkspaceConfigurationOptions `graphql:"... on GoogleWorkspaceConfigurationOptions"`

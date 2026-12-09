@@ -932,6 +932,19 @@ type AwsS3ConfigurationOptions struct {
 	Output string
 }
 
+type AwsSecurityHubExportConfigurationOptions struct {
+	Region       string
+	AwsAccountId string
+	ProductArn   string
+}
+
+type GoogleSccExportConfigurationOptions struct {
+	SourceName             string
+	WifAudience            string
+	WifServiceAccountEmail string
+	WifSubject             string
+}
+
 type BigqueryConfigurationOptions struct {
 	KmsKeyName             string
 	DatasetId              string

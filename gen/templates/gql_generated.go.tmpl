@@ -8,6 +8,7 @@ package provider
 type ClientIntegrationConfigurationOptions struct {
 	AttackSurfaceConfigurationOptions     AttackSurfaceConfigurationOptions     `graphql:"... on AttackSurfaceConfigurationOptions"`
 	AWSConfigurationOptions               AWSConfigurationOptions               `graphql:"... on AWSConfigurationOptions"`
+	AwsSecurityHubExportConfigurationOptions AwsSecurityHubExportConfigurationOptions `graphql:"... on AwsSecurityHubExportConfigurationOptions"`
 	AuditLogExportConfigurationOptions    AuditLogExportConfigurationOptions    `graphql:"... on AuditLogExportConfigurationOptions"`
 	AzureConfigurationOptions             AzureConfigurationOptions             `graphql:"... on AzureConfigurationOptions"`
 	AzureDevopsReposConfigurationOptions AzureDevopsReposConfigurationOptions `graphql:"... on AzureDevopsReposConfigurationOptions"`
@@ -19,6 +20,7 @@ type ClientIntegrationConfigurationOptions struct {
 	BigqueryConfigurationOptions          BigqueryConfigurationOptions          `graphql:"... on BigqueryConfigurationOptions"`
 	GithubConfigurationOptions            GithubConfigurationOptions            `graphql:"... on GithubConfigurationOptions"`
 	GitlabConfigurationOptions            GitlabConfigurationOptions            `graphql:"... on GitlabConfigurationOptions"`
+	GoogleSccExportConfigurationOptions GoogleSccExportConfigurationOptions `graphql:"... on GoogleSccExportConfigurationOptions"`
 	GcsBucketConfigurationOptions 		  GcsBucketConfigurationOptions         `graphql:"... on GcsBucketConfigurationOptions"`
 	HostConfigurationOptions              HostConfigurationOptions              `graphql:"... on HostConfigurationOptions"`
 	HostedAwsConfigurationOptions         HostedAwsConfigurationOptions         `graphql:"... on HostedAwsConfigurationOptions"`
