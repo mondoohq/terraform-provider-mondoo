@@ -19,7 +19,7 @@ resource "mondoo_github_remediation_repository" "infra" {
   depends_on = [github_app_installation_repository.infra]
 }
 
-# The hosts the remediation playbooks reach must trust this key.
 output "remediation_ssh_public_key" {
-  value = mondoo_github_remediation_repository.infra.public_key
+  description = "The SSH public key the hosts the remediation playbooks reach must trust"
+  value       = mondoo_github_remediation_repository.infra.public_key
 }

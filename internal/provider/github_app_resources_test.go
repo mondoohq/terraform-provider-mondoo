@@ -8,6 +8,7 @@ import (
 	"testing"
 
 	"github.com/hashicorp/terraform-plugin-framework/resource"
+	"github.com/hashicorp/terraform-plugin-framework/types"
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
 	mondoov1 "go.mondoo.com/mondoo-go"
@@ -129,13 +130,22 @@ func TestRemoveGithubRemediationRepositoryRequest(t *testing.T) {
 		got.Query)
 }
 
+func TestRemediationRepositoryKeepsConfiguredCase(t *testing.T) {
+	m := githubRemediationRepositoryModel{Repository: types.StringValue("lunalectric/infra")}
+	m.fromAPI(&githubRemediationRepositoryPayload{FullName: "Lunalectric/Infra"})
+	assert.Equal(t, "lunalectric/infra", m.Repository.ValueString(), "a case-only difference must not plan a replace")
+
+	m.fromAPI(&githubRemediationRepositoryPayload{FullName: "lunalectric/renamed"})
+	assert.Equal(t, "lunalectric/renamed", m.Repository.ValueString())
+}
+
 func TestSplitRemediationRepositoryID(t *testing.T) {
 	mrn, repo, ok := splitRemediationRepositoryID(testOrgGithubMrn + "/lunalectric/infra")
 	assert.True(t, ok)
 	assert.Equal(t, testOrgGithubMrn, mrn)
 	assert.Equal(t, "lunalectric/infra", repo)
 
-	for _, bad := range []string{"lunalectric/infra", testOrgGithubMrn, testOrgGithubMrn + "/infra", "//not-an-mrn/a/b/owner/name"} {
+	for _, bad := range []string{"lunalectric/infra", testOrgGithubMrn, testOrgGithubMrn + "/infra", "//not-an-mrn/a/b/owner/name", testOrgGithubMrn + "/-owner/name"} {
 		_, _, ok := splitRemediationRepositoryID(bad)
 		assert.False(t, ok, bad)
 	}

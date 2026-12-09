@@ -26,7 +26,7 @@ var (
 )
 
 // githubFullNameRegexp matches a repository full name, owner/name.
-var githubFullNameRegexp = regexp.MustCompile(`^[A-Za-z0-9-]+/[A-Za-z0-9._-]+$`)
+var githubFullNameRegexp = regexp.MustCompile(`^[A-Za-z0-9][A-Za-z0-9-]*/[A-Za-z0-9._-]+$`)
 
 func NewGithubRemediationRepositoryResource() resource.Resource {
 	return &githubRemediationRepositoryResource{}
@@ -283,7 +283,11 @@ func splitRemediationRepositoryID(id string) (integrationMrn, repository string,
 }
 
 func (m *githubRemediationRepositoryModel) fromAPI(in *githubRemediationRepositoryPayload) {
-	m.Repository = types.StringValue(in.FullName)
+	// GitHub names are case-insensitive. Keep the configured spelling when only
+	// the case differs, or `repository`'s RequiresReplace would plan a replace.
+	if !strings.EqualFold(m.Repository.ValueString(), in.FullName) {
+		m.Repository = types.StringValue(in.FullName)
+	}
 	m.SpaceID = types.StringValue(strings.TrimPrefix(in.SpaceMrn, spacePrefix))
 	m.KeyMode = types.StringValue(in.KeyMode)
 	m.GithubRepoID = types.StringValue(in.GithubRepoId)
