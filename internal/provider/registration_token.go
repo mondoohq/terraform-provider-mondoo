@@ -8,10 +8,13 @@ import (
 	"fmt"
 	"time"
 
+	"github.com/hashicorp/terraform-plugin-framework-validators/stringvalidator"
+	"github.com/hashicorp/terraform-plugin-framework/path"
 	"github.com/hashicorp/terraform-plugin-framework/resource"
 	"github.com/hashicorp/terraform-plugin-framework/resource/schema"
 	"github.com/hashicorp/terraform-plugin-framework/resource/schema/planmodifier"
 	"github.com/hashicorp/terraform-plugin-framework/resource/schema/stringplanmodifier"
+	"github.com/hashicorp/terraform-plugin-framework/schema/validator"
 	"github.com/hashicorp/terraform-plugin-framework/types"
 	"github.com/hashicorp/terraform-plugin-log/tflog"
 	mondoov1 "go.mondoo.com/mondoo-go"
@@ -35,11 +38,13 @@ type RegistrationTokenResourceModel struct {
 
 	// scope
 	SpaceID types.String `tfsdk:"space_id"`
+	OrgID   types.String `tfsdk:"org_id"`
 
 	// registration token details
 	Description  types.String `tfsdk:"description"`
 	NoExpiration types.Bool   `tfsdk:"no_expiration"`
 	ExpiresIn    types.String `tfsdk:"expires_in"`
+	RoutingTag   types.String `tfsdk:"routing_tag"`
 
 	// output
 	ExpiresAt types.String `tfsdk:"expires_at"`
@@ -64,6 +69,20 @@ func (r *RegistrationTokenResource) Schema(ctx context.Context, req resource.Sch
 					stringplanmodifier.UseStateForUnknown(),
 				},
 			},
+			"org_id": schema.StringAttribute{
+				MarkdownDescription: "Identifier of the Mondoo organization in which to create the token. Assets that register with an organization token go to the space an organization routing rule picks. Not together with `space_id`.",
+				Optional:            true,
+				Validators: []validator.String{
+					stringvalidator.ConflictsWith(path.MatchRoot("space_id")),
+				},
+				PlanModifiers: []planmodifier.String{
+					stringplanmodifier.RequiresReplace(),
+				},
+			},
+			"routing_tag": routingTagSchemaAttribute(
+				"Routing tag that every client registered with this token carries.",
+				stringplanmodifier.RequiresReplace(),
+			),
 			"mrn": schema.StringAttribute{
 				Computed:            true,
 				MarkdownDescription: "The Mondoo Resource Name (MRN) of the created token.",
@@ -138,13 +157,21 @@ func (r *RegistrationTokenResource) Create(ctx context.Context, req resource.Cre
 	// Do GraphQL request to API to create the resource
 	description := data.Description.ValueString()
 
-	// Compute and validate the space
-	space, err := r.client.ComputeSpace(data.SpaceID)
-	if err != nil {
-		resp.Diagnostics.AddError("Invalid Configuration", err.Error())
-		return
+	// An organization token has no space; otherwise compute and validate the space.
+	var scopeMrn string
+	if orgID := data.OrgID.ValueString(); orgID != "" {
+		scopeMrn = orgPrefix + orgID
+		data.SpaceID = types.StringNull()
+	} else {
+		space, err := r.client.ComputeSpace(data.SpaceID)
+		if err != nil {
+			resp.Diagnostics.AddError("Invalid Configuration", err.Error())
+			return
+		}
+		scopeMrn = space.MRN()
+		data.SpaceID = types.StringValue(space.ID())
 	}
-	ctx = tflog.SetField(ctx, "space_mrn", space.MRN())
+	ctx = tflog.SetField(ctx, "scope_mrn", scopeMrn)
 
 	var expires_in *mondoov1.Int
 	if !data.ExpiresIn.IsNull() {
@@ -174,9 +201,12 @@ func (r *RegistrationTokenResource) Create(ctx context.Context, req resource.Cre
 
 	registrationTokenInput := mondoov1.RegistrationTokenInput{
 		Description:  mondoov1.NewStringPtr(mondoov1.String(description)),
-		ScopeMrn:     mondoov1.NewStringPtr(mondoov1.String(space.MRN())),
+		ScopeMrn:     mondoov1.NewStringPtr(mondoov1.String(scopeMrn)),
 		ExpiresIn:    expires_in,
 		NoExpiration: noExpiration,
+	}
+	if tag := data.RoutingTag.ValueString(); tag != "" {
+		registrationTokenInput.RoutingTag = mondoov1.NewStringPtr(mondoov1.String(tag))
 	}
 
 	tflog.Trace(ctx, "RegistrationTokenInput", map[string]interface{}{
@@ -193,7 +223,7 @@ func (r *RegistrationTokenResource) Create(ctx context.Context, req resource.Cre
 		} `graphql:"generateRegistrationToken(input: $input)"`
 	}
 
-	err = r.client.Mutate(ctx, &generateRegistrationToken, registrationTokenInput, nil)
+	err := r.client.Mutate(ctx, &generateRegistrationToken, registrationTokenInput, nil)
 	if err != nil {
 		resp.Diagnostics.
 			AddError("Client Error",
@@ -268,27 +298,24 @@ func (r *RegistrationTokenResource) Delete(ctx context.Context, req resource.Del
 		} `graphql:"revokeRegistrationToken(input: $input)"`
 	}
 
-	// Compute and validate the space
-	space, err := r.client.ComputeSpace(data.SpaceID)
-	if err != nil {
-		resp.Diagnostics.AddError("Invalid Configuration", err.Error())
-		return
-	}
-	ctx = tflog.SetField(ctx, "space_mrn", space.MRN())
-
 	revokeInput := mondoov1.RevokeRegistrationTokenInput{
-		Mrn: mondoov1.String(space.MRN()),
+		Mrn: mondoov1.String(data.Mrn.ValueString()),
 	}
 	tflog.Trace(ctx, "RevokeRegistrationTokenInput", map[string]interface{}{
 		"input": fmt.Sprintf("%+v", revokeInput),
 	})
-	err = r.client.Mutate(ctx, &revokeMutation, revokeInput, nil)
+	err := r.client.Mutate(ctx, &revokeMutation, revokeInput, nil)
 	if err != nil {
 		resp.Diagnostics.
 			AddError("Client Error",
 				fmt.Sprintf("Unable to revoke registration token. Got error: %s", err),
 			)
 		return
+	}
+	if msg := revokeMutation.RevokeRegistrationTokenResponse.RevokeRegistrationTokenFailure.Message; msg != "" {
+		resp.Diagnostics.AddError("Client Error",
+			fmt.Sprintf("Unable to revoke registration token. Got error: %s", msg),
+		)
 	}
 }
 
