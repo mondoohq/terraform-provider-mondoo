@@ -9,6 +9,7 @@ import (
 	"regexp"
 	"testing"
 
+	"github.com/hashicorp/terraform-plugin-testing/helper/acctest"
 	"github.com/hashicorp/terraform-plugin-testing/helper/resource"
 	"github.com/hashicorp/terraform-plugin-testing/plancheck"
 	"github.com/hashicorp/terraform-plugin-testing/terraform"
@@ -20,19 +21,24 @@ import (
 func TestAccPersonResource(t *testing.T) {
 	orgID, err := getOrgId()
 	require.NoError(t, err)
+	// CI runs this on several Terraform versions at once in one organization, so
+	// each run needs addresses of its own: a shared one is already a contact
+	// channel when the second run creates it.
+	suffix := acctest.RandStringFromCharSet(8, acctest.CharSetAlphaNum)
+	personEmail := "Person-Test-Jane-" + suffix + "@example.com"
 	config := func(name string) string {
 		return fmt.Sprintf(`
 resource "mondoo_person" "jane" {
   scope_mrn = %q
-  email     = "Person-Test-Jane@example.com"
+  email     = %q
   name      = %q
 }
 
 resource "mondoo_contact_channel" "mobile" {
   subject_mrn = mondoo_person.jane.mrn
-  email       = "person-test-jane@mobile.example.com"
+  email       = %q
 }
-`, orgPrefix+orgID, name)
+`, orgPrefix+orgID, personEmail, name, "person-test-jane-"+suffix+"@mobile.example.com")
 	}
 	resource.Test(t, resource.TestCase{
 		PreCheck:                 func() { testAccPreCheck(t) },
@@ -42,7 +48,7 @@ resource "mondoo_contact_channel" "mobile" {
 				Config: config("Jane"),
 				Check: resource.ComposeAggregateTestCheckFunc(
 					resource.TestCheckResourceAttrSet("mondoo_person.jane", "mrn"),
-					resource.TestCheckResourceAttr("mondoo_person.jane", "email", "Person-Test-Jane@example.com"),
+					resource.TestCheckResourceAttr("mondoo_person.jane", "email", personEmail),
 					resource.TestCheckResourceAttr("mondoo_person.jane", "name", "Jane"),
 					resource.TestCheckResourceAttrPair("mondoo_contact_channel.mobile", "subject_mrn", "mondoo_person.jane", "mrn"),
 				),
