@@ -70,7 +70,7 @@ func (r *RegistrationTokenResource) Schema(ctx context.Context, req resource.Sch
 				},
 			},
 			"org_id": schema.StringAttribute{
-				MarkdownDescription: "Identifier of the Mondoo organization in which to create the token. Assets that register with an organization token go to the space an organization routing rule picks. Not together with `space_id`.",
+				MarkdownDescription: "Identifier of the Mondoo organization in which to create the token. Assets that register with an organization token go to the space an organization routing rule picks. Conflicts with `space_id`.",
 				Optional:            true,
 				Validators: []validator.String{
 					stringvalidator.ConflictsWith(path.MatchRoot("space_id")),
@@ -285,6 +285,13 @@ func (r *RegistrationTokenResource) Delete(ctx context.Context, req resource.Del
 		return
 	}
 
+	// The server stores only tokens that live 24h or longer; a shorter one
+	// cannot be revoked and expires on its own.
+	if !isLongLivedRegistrationToken(data) {
+		tflog.Debug(ctx, "short-lived registration token expires on its own; nothing to revoke")
+		return
+	}
+
 	// Do GraphQL request to API to revoke the token.
 	var revokeMutation struct {
 		RevokeRegistrationTokenResponse struct {
@@ -317,6 +324,17 @@ func (r *RegistrationTokenResource) Delete(ctx context.Context, req resource.Del
 			fmt.Sprintf("Unable to revoke registration token. Got error: %s", msg),
 		)
 	}
+}
+
+// isLongLivedRegistrationToken mirrors the server: a token is stored, and can be
+// revoked, when it does not expire or lives at least 24h. The API defaults an
+// unset expiry to 60 seconds.
+func isLongLivedRegistrationToken(data RegistrationTokenResourceModel) bool {
+	if data.NoExpiration.ValueBool() {
+		return true
+	}
+	d, err := time.ParseDuration(data.ExpiresIn.ValueString())
+	return err == nil && d >= 24*time.Hour
 }
 
 // We do not support the import of this resource yet.

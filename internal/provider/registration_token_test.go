@@ -147,6 +147,8 @@ resource "mondoo_space" "test" {
 resource "mondoo_registration_token" "test" {
   space_id = mondoo_space.test.id
   description = %[2]q
+  # 24h or longer is stored server-side, so destroy revokes it
+  expires_in = "24h"
 }
 `, resourceOrgID, configurableAttribute)
 }
