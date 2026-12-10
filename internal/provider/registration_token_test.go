@@ -8,8 +8,31 @@ import (
 	"regexp"
 	"testing"
 
+	"github.com/hashicorp/terraform-plugin-framework/types"
 	"github.com/hashicorp/terraform-plugin-testing/helper/resource"
 )
+
+func TestIsLongLivedRegistrationToken(t *testing.T) {
+	for _, tc := range []struct {
+		name string
+		data RegistrationTokenResourceModel
+		want bool
+	}{
+		{"no_expiration", RegistrationTokenResourceModel{NoExpiration: types.BoolValue(true)}, true},
+		{"24h", RegistrationTokenResourceModel{ExpiresIn: types.StringValue("24h")}, true},
+		{"720h", RegistrationTokenResourceModel{ExpiresIn: types.StringValue("720h")}, true},
+		{"23h59m59s", RegistrationTokenResourceModel{ExpiresIn: types.StringValue("23h59m59s")}, false},
+		{"expires_in null", RegistrationTokenResourceModel{ExpiresIn: types.StringNull()}, false},
+		{"no_expiration false", RegistrationTokenResourceModel{NoExpiration: types.BoolValue(false), ExpiresIn: types.StringValue("1h")}, false},
+		{"nothing set", RegistrationTokenResourceModel{}, false},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			if got := isLongLivedRegistrationToken(tc.data); got != tc.want {
+				t.Errorf("got %v, want %v", got, tc.want)
+			}
+		})
+	}
+}
 
 func TestAccRegistrationTokenResource(t *testing.T) {
 	orgID, err := getOrgId()
