@@ -66,6 +66,41 @@ resource "mondoo_service_account" "org" {
 `, resourceOrgID, configurableAttribute)
 }
 
+func TestAccServiceAccountResourceRoutingTag(t *testing.T) {
+	orgID, err := getOrgId()
+	if err != nil {
+		t.Fatal(err)
+	}
+	resource.Test(t, resource.TestCase{
+		PreCheck:                 func() { testAccPreCheck(t) },
+		ProtoV6ProviderFactories: testAccProtoV6ProviderFactories,
+		Steps: []resource.TestStep{
+			{
+				Config: testAccServiceAccountRoutingTagConfig(orgID, `routing_tag = "tf-acc-payments"`),
+				Check:  resource.TestCheckResourceAttr("mondoo_service_account.routed", "routing_tag", "tf-acc-payments"),
+			},
+			{
+				Config: testAccServiceAccountRoutingTagConfig(orgID, `routing_tag = "tf-acc-data"`),
+				Check:  resource.TestCheckResourceAttr("mondoo_service_account.routed", "routing_tag", "tf-acc-data"),
+			},
+			{
+				Config: testAccServiceAccountRoutingTagConfig(orgID, ""),
+				Check:  resource.TestCheckNoResourceAttr("mondoo_service_account.routed", "routing_tag"),
+			},
+		},
+	})
+}
+
+func testAccServiceAccountRoutingTagConfig(resourceOrgID, routingTag string) string {
+	return fmt.Sprintf(`
+resource "mondoo_service_account" "routed" {
+  org_id = %[1]q
+  name   = "routing-tag-test"
+  %[2]s
+}
+`, resourceOrgID, routingTag)
+}
+
 func testAccServiceAccountSpaceResourceConfig(resourceOrgID, configurableAttribute string) string {
 	return fmt.Sprintf(`
 resource "mondoo_space" "test" {

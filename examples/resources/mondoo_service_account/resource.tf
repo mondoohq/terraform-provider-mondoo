@@ -22,3 +22,11 @@ output "service_account_base64" {
   sensitive   = true
 }
 
+# Organization service account whose scanned assets carry a routing tag.
+# A mondoo_asset_routing_rule on the label mondoo.com/routing-tag picks their space.
+resource "mondoo_service_account" "payments" {
+  org_id      = "my-org-1234567"
+  name        = "Payments scanner"
+  routing_tag = "team-payments"
+}
+

@@ -62,6 +62,38 @@ output "space_registration_token" {
   ]
   sensitive = true
 }
+
+# Organization token that routes every host it registers to a team's space.
+# ----------------------------------------------
+
+data "mondoo_organization" "current" {
+  id = var.org_id
+}
+
+resource "mondoo_space" "payments" {
+  name   = "Team Payments"
+  org_id = var.org_id
+}
+
+resource "mondoo_asset_routing_rule" "payments" {
+  org_mrn          = data.mondoo_organization.current.mrn
+  target_space_mrn = mondoo_space.payments.mrn
+  priority         = 0
+
+  condition {
+    field    = "LABEL"
+    operator = "EQUAL"
+    key      = "mondoo.com/routing-tag"
+    values   = ["team-payments"]
+  }
+}
+
+resource "mondoo_registration_token" "payments" {
+  org_id      = var.org_id
+  description = "payments hosts"
+  expires_in  = "24h"
+  routing_tag = "team-payments"
+}
 ```
 
 ## Example to Create Spaces and Get Registration Tokens
@@ -258,7 +290,9 @@ output.
 - `expires_at` (String) The date and time when the token will expire.
 - `expires_in` (String) The duration after which the token will expire, such as `30m`, `24h`, or `720h` (30 days). Valid units are `s`, `m` (minutes), and `h`. Days, weeks, and years aren't supported, so use hours instead.
 - `no_expiration` (Boolean) If set to true, the token will not expire.
+- `org_id` (String) Identifier of the Mondoo organization in which to create the token. Assets that register with an organization token go to the space an organization routing rule picks. Conflicts with `space_id`.
 - `revoked` (Boolean) If set to true, the token is revoked.
+- `routing_tag` (String) Routing tag that every client registered with this token carries. Organization scope only: set `org_id`. A lowercase slug (a-z, 0-9, -), at most 63 characters. An organization routing rule (`mondoo_asset_routing_rule`, field `LABEL`, key `mondoo.com/routing-tag`) matches it to a space.
 - `space_id` (String) Identifier of the Mondoo space in which to create the token. If there is no space ID, the provider space is used.
 
 ### Read-Only

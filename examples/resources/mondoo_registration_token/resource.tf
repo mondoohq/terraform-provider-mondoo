@@ -48,3 +48,35 @@ output "space_registration_token" {
   ]
   sensitive = true
 }
+
+# Organization token that routes every host it registers to a team's space.
+# ----------------------------------------------
+
+data "mondoo_organization" "current" {
+  id = var.org_id
+}
+
+resource "mondoo_space" "payments" {
+  name   = "Team Payments"
+  org_id = var.org_id
+}
+
+resource "mondoo_asset_routing_rule" "payments" {
+  org_mrn          = data.mondoo_organization.current.mrn
+  target_space_mrn = mondoo_space.payments.mrn
+  priority         = 0
+
+  condition {
+    field    = "LABEL"
+    operator = "EQUAL"
+    key      = "mondoo.com/routing-tag"
+    values   = ["team-payments"]
+  }
+}
+
+resource "mondoo_registration_token" "payments" {
+  org_id      = var.org_id
+  description = "payments hosts"
+  expires_in  = "24h"
+  routing_tag = "team-payments"
+}

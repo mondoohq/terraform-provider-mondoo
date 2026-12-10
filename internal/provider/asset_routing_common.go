@@ -4,14 +4,34 @@
 package provider
 
 import (
+	"regexp"
 	"strings"
 
 	"github.com/hashicorp/terraform-plugin-framework-validators/stringvalidator"
+	"github.com/hashicorp/terraform-plugin-framework/path"
 	"github.com/hashicorp/terraform-plugin-framework/resource/schema"
+	"github.com/hashicorp/terraform-plugin-framework/resource/schema/planmodifier"
 	"github.com/hashicorp/terraform-plugin-framework/schema/validator"
 	"github.com/hashicorp/terraform-plugin-framework/types"
 	mondoov1 "go.mondoo.com/mondoo-go"
 )
+
+// routingTagLabel is the reserved label the server stores a routing tag under.
+const routingTagLabel = "mondoo.com/routing-tag"
+
+// routingTagSchemaAttribute is the routing_tag attribute shared by
+// mondoo_registration_token and mondoo_service_account.
+func routingTagSchemaAttribute(description string, planModifiers ...planmodifier.String) schema.StringAttribute {
+	return schema.StringAttribute{
+		MarkdownDescription: description + " Organization scope only: set `org_id`. A lowercase slug (a-z, 0-9, -), at most 63 characters. An organization routing rule (`mondoo_asset_routing_rule`, field `LABEL`, key `" + routingTagLabel + "`) matches it to a space.",
+		Optional:            true,
+		Validators: []validator.String{
+			stringvalidator.RegexMatches(regexp.MustCompile(`^[a-z0-9][a-z0-9-]{0,62}$`), "must be lowercase letters, numbers and dashes, starting with a letter or number, at most 63 characters"),
+			stringvalidator.AlsoRequires(path.MatchRoot("org_id")),
+		},
+		PlanModifiers: planModifiers,
+	}
+}
 
 // AssetRoutingConditionModel is the Terraform model for a single routing condition.
 // Shared between mondoo_asset_routing_table and mondoo_asset_routing_rule.

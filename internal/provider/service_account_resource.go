@@ -60,6 +60,7 @@ type ServiceAccountResourceModel struct {
 	Name        types.String `tfsdk:"name"`
 	Description types.String `tfsdk:"description"`
 	Roles       types.List   `tfsdk:"roles"`
+	RoutingTag  types.String `tfsdk:"routing_tag"`
 
 	// Base64 encoded service account credential
 	Credential types.String `tfsdk:"credential"`
@@ -110,6 +111,9 @@ func (r *ServiceAccountResource) Schema(ctx context.Context, req resource.Schema
 				MarkdownDescription: "Identifier of the Mondoo organization in which to create the service account.",
 				Optional:            true,
 			},
+			"routing_tag": routingTagSchemaAttribute(
+				"Routing tag carried by the assets this service account scans.",
+			),
 			"roles": schema.ListAttribute{
 				MarkdownDescription: "Roles to assign to the service account.",
 				ElementType:         types.StringType,
@@ -215,6 +219,9 @@ func (r *ServiceAccountResource) Create(ctx context.Context, req resource.Create
 		ScopeMrn:    mondoov1.String(scopeMrn),
 		Roles:       &rolesInput,
 	}
+	if tag := data.RoutingTag.ValueString(); tag != "" {
+		createInput.RoutingTag = mondoov1.NewStringPtr(mondoov1.String(tag))
+	}
 
 	tflog.Debug(ctx, "CreateServiceAccountInput", map[string]interface{}{
 		"input": fmt.Sprintf("%+v", createInput),
@@ -297,10 +304,18 @@ func (r *ServiceAccountResource) readServiceAccount(ctx context.Context, mrn str
 		return ServiceAccountResourceModel{}, err
 	}
 
+	routingTag := types.StringNull()
+	for _, l := range q.ServiceAccount.Labels {
+		if l.Key == routingTagLabel {
+			routingTag = types.StringValue(l.Value)
+		}
+	}
+
 	return ServiceAccountResourceModel{
 		Mrn:         types.StringValue(q.ServiceAccount.Mrn),
 		Name:        types.StringValue(q.ServiceAccount.Name),
 		Description: types.StringValue(q.ServiceAccount.Description),
+		RoutingTag:  routingTag,
 		// TODO: add roles
 		//SpaceID: types.StringValue(q.ServiceAccount.Id),
 		//OrgID:   types.StringValue(q.Space.Organization.Id),
@@ -329,16 +344,18 @@ func (r *ServiceAccountResource) Read(ctx context.Context, req resource.ReadRequ
 	data.Mrn = m.Mrn
 	data.Name = m.Name
 	data.Description = m.Description
+	data.RoutingTag = m.RoutingTag
 
 	// Save updated data into Terraform state
 	resp.Diagnostics.Append(resp.State.Set(ctx, &data)...)
 }
 
 func (r *ServiceAccountResource) Update(ctx context.Context, req resource.UpdateRequest, resp *resource.UpdateResponse) {
-	var data ServiceAccountResourceModel
+	var data, state ServiceAccountResourceModel
 
 	// Read Terraform plan data into the model
 	resp.Diagnostics.Append(req.Plan.Get(ctx, &data)...)
+	resp.Diagnostics.Append(req.State.Get(ctx, &state)...)
 
 	if resp.Diagnostics.HasError() {
 		return
@@ -357,6 +374,13 @@ func (r *ServiceAccountResource) Update(ctx context.Context, req resource.Update
 		Name:  mondoov1.NewStringPtr(mondoov1.String(data.Name.ValueString())),
 		Notes: mondoov1.NewStringPtr(mondoov1.String(data.Description.ValueString())),
 	}
+	if !data.RoutingTag.Equal(state.RoutingTag) {
+		if tag := data.RoutingTag.ValueString(); tag != "" {
+			updateInput.RoutingTag = mondoov1.NewStringPtr(mondoov1.String(tag))
+		} else {
+			updateInput.ClearRoutingTag = mondoov1.NewBooleanPtr(true)
+		}
+	}
 	tflog.Debug(ctx, "UpdateServiceAccountInput", map[string]interface{}{
 		"input": fmt.Sprintf("%+v", updateInput),
 	})
@@ -368,6 +392,7 @@ func (r *ServiceAccountResource) Update(ctx context.Context, req resource.Update
 
 	// Save updated data into Terraform state
 	resp.State.SetAttribute(ctx, path.Root("name"), updateMutation.UpdateServiceAccount.Name)
+	resp.State.SetAttribute(ctx, path.Root("routing_tag"), data.RoutingTag)
 }
 
 func (r *ServiceAccountResource) Delete(ctx context.Context, req resource.DeleteRequest, resp *resource.DeleteResponse) {
