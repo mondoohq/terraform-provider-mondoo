@@ -5,9 +5,9 @@ package provider
 
 import (
 	"fmt"
-	"math/rand"
 	"testing"
 
+	"github.com/hashicorp/terraform-plugin-testing/helper/acctest"
 	"github.com/hashicorp/terraform-plugin-testing/helper/resource"
 )
 
@@ -62,9 +62,9 @@ func TestAccSpaceWithIDResource(t *testing.T) {
 		t.Fatal(err)
 	}
 
-	minV := 1000
-	maxV := 3000
-	customSpaceID := "my-custom-space-id" + fmt.Sprint(rand.Intn(maxV-minV)+minV)
+	// A deleted space keeps its ID, so every run uses one up for good: draw from
+	// a space far too large to run out of, not a few thousand numbers.
+	customSpaceID := "my-custom-space-id-" + acctest.RandStringFromCharSet(8, acctest.CharSetAlphaNum)
 
 	resource.Test(t, resource.TestCase{
 		PreCheck:                 func() { testAccPreCheck(t) },
