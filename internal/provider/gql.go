@@ -789,43 +789,32 @@ func (c *ExtendedGqlClient) CreateScopedIntegration(ctx context.Context, scopeMr
 	return &createMutation.CreateClientIntegration.Integration, nil
 }
 
-type GetClientIntegrationTokenInput struct {
-	mrn            mondoov1.String
-	longLivedToken mondoov1.Boolean
-}
-
 type ClientIntegrationToken struct {
 	Token mondoov1.String
 }
 
-func (c *ExtendedGqlClient) GetClientIntegrationToken(ctx context.Context, mrn string, longLivedToken bool) (*ClientIntegrationToken, error) {
-	// Define the response structure
-	var query struct {
-		ClientIntegrationToken ClientIntegrationToken `graphql:"getClientIntegrationToken(input: $input)"`
+// IssueClientIntegrationToken issues a token for a client integration. Each
+// call creates a new credential, or a new single-use ticket for an integration
+// reached through a connector, so it is a mutation and must not be called on
+// every read.
+func (c *ExtendedGqlClient) IssueClientIntegrationToken(ctx context.Context, mrn string, longLivedToken bool) (*ClientIntegrationToken, error) {
+	var mutation struct {
+		ClientIntegrationToken ClientIntegrationToken `graphql:"issueClientIntegrationToken(input: $input)"`
 	}
 
-	// Define the input variables
-	input := GetClientIntegrationTokenInput{
-		mrn:            mondoov1.String(mrn),
-		longLivedToken: mondoov1.Boolean(longLivedToken),
-	}
-	variables := map[string]interface{}{
-		"input": input,
+	input := mondoov1.GetClientIntegrationTokenInput{
+		Mrn:            mondoov1.String(mrn),
+		LongLivedToken: mondoov1.NewBooleanPtr(mondoov1.Boolean(longLivedToken)),
 	}
 
-	// Trace the input variables for debugging
-	tflog.Trace(ctx, "GetClientIntegrationTokenInput", map[string]interface{}{
-		"input": fmt.Sprintf("%+v", input),
+	tflog.Trace(ctx, "IssueClientIntegrationToken", map[string]interface{}{
+		"mrn": mrn,
 	})
 
-	// Perform the GraphQL query
-	err := c.Query(ctx, &query, variables)
-	if err != nil {
+	if err := c.Mutate(ctx, &mutation, input, nil); err != nil {
 		return nil, err
 	}
-
-	// Return the token from the response
-	return &query.ClientIntegrationToken, nil
+	return &mutation.ClientIntegrationToken, nil
 }
 
 type UpdateIntegrationPayload struct {
