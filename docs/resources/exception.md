@@ -35,10 +35,20 @@ locals {
 
 resource "mondoo_exception" "exception" {
   scope_mrn     = "//assets.api.mondoo.app/spaces/${var.space_id}/assets/${local.asset_id}"
-  valid_until   = "2025-12-11"
+  valid_until   = "2027-12-11"
   justification = "testing"
   action        = "RISK_ACCEPTED"
   check_mrns    = ["//policy.api.mondoo.app/queries/mondoo-tls-security-mitigate-beast"]
+}
+
+# An exception for Attack Surface findings, without an end date
+# ("Indefinitely" in the Mondoo console). Leaving valid_until out requires
+# a space whose settings allow exceptions without an end date.
+resource "mondoo_exception" "attack_surface_finding" {
+  scope_mrn     = "//captain.api.mondoo.app/spaces/${var.space_id}"
+  justification = "The static site's theme sets inline styles."
+  action        = "RISK_ACCEPTED"
+  finding_mrns  = ["//fex.api.mondoo.app/findings/vex_source_mhunt/zap-10055-6"]
 }
 ```
 
@@ -48,9 +58,10 @@ resource "mondoo_exception" "exception" {
 ### Optional
 
 - `action` (String) The action to perform. Default is `RISK_ACCEPTED`. Other valid values are `WORKAROUND`, `FALSE_POSITIVE`, `ENABLE`, `DISABLE`, `OUT_OF_SCOPE` and `SNOOZE`.
-- `check_mrns` (List of String) List of check MRNs to set exceptions for. If set, `vulnerability_mrns` must not be set.
-- `exception_id` (String) The ID of the exception.
+- `check_mrns` (List of String) List of check MRNs to set exceptions for. If set, `vulnerability_mrns` and `finding_mrns` must not be set.
+- `exception_id` (String) The ID of the exception. Mondoo replaces the exception on every change, so the ID changes on update.
+- `finding_mrns` (List of String) List of finding MRNs to set exceptions for, such as the web and port scan findings of Attack Surface (`//fex.api.mondoo.app/findings/...`). Each finding must exist in the space. If set, `check_mrns` and `vulnerability_mrns` must not be set.
 - `justification` (String) Description of why the exception is required.
 - `scope_mrn` (String) The MRN of the scope (either asset MRN or space MRN).
-- `valid_until` (String) The date when the exception is no longer valid.
-- `vulnerability_mrns` (List of String) List of vulnerability MRNs to set exceptions for. If set, `check_mrns` must not be set.
+- `valid_until` (String) The date when the exception is no longer valid, in the format `YYYY-MM-DD`. Leave it unset for an exception without an end date ("Indefinitely" in the Mondoo console); the space's settings must allow exceptions without an end date.
+- `vulnerability_mrns` (List of String) List of vulnerability MRNs to set exceptions for. If set, `check_mrns` and `finding_mrns` must not be set.
