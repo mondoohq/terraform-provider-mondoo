@@ -1776,7 +1776,7 @@ func (c *ExtendedGqlClient) CreateException(
 	ctx context.Context,
 	scopeMrn string,
 	action mondoov1.ExceptionMutationAction,
-	checkMrns, controlMrns, cveMrns, vulnerabilityMrns []string,
+	checkMrns, controlMrns, cveMrns, vulnerabilityMrns, fexMrns []string,
 	justification *string,
 	validUntil *string,
 	applyToCves *bool,
@@ -1793,6 +1793,7 @@ func (c *ExtendedGqlClient) CreateException(
 		ControlMrns:   ToPtr(ConvertSliceStrings(ConvertListValue(controlMrns))),
 		CveMrns:       ToPtr(ConvertSliceStrings(ConvertListValue(cveMrns))),
 		AdvisoryMrns:  ToPtr(ConvertSliceStrings(ConvertListValue(vulnerabilityMrns))),
+		FexMrns:       ToPtr(ConvertSliceStrings(ConvertListValue(fexMrns))),
 		Justification: (*mondoov1.String)(justification),
 		ValidUntil:    (*mondoov1.String)(validUntil),
 		ApplyToCves:   mondoov1.NewBooleanPtr(mondoov1.Boolean(*applyToCves)),
@@ -1833,6 +1834,9 @@ type Exceptions struct {
 	AdvisoryMrns struct {
 		Mrn string `graphql:"mrn"`
 	} `graphql:"...on SpaceAdvisoryException"`
+	FindingMrns struct {
+		Mrn string `graphql:"mrn"`
+	} `graphql:"...on SpaceFexException"`
 }
 
 func (c *ExtendedGqlClient) DeleteExceptions(ctx context.Context, exceptionIds []string, spaceMrn string) error {
