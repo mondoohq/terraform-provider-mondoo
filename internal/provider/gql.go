@@ -1237,22 +1237,48 @@ type AssetEdge struct {
 type AssetsPayload struct {
 	TotalCount int
 	Edges      []AssetEdge
+	PageInfo   struct {
+		EndCursor   string
+		HasNextPage bool
+	}
 }
 
+// assetsPageSize is the largest page the assets query returns. Without
+// `first` the API returns 25 assets.
+const assetsPageSize = 100
+
+// GetAssets returns every asset of the space, reading the list page by page.
 func (c *ExtendedGqlClient) GetAssets(ctx context.Context, spaceMrn string) (AssetsPayload, error) {
-	var q struct {
-		Assets AssetsPayload `graphql:"assets(spaceMrn: $spaceMrn)"`
-	}
-	variables := map[string]interface{}{
-		"spaceMrn": mondoov1.String(spaceMrn),
-	}
+	var all AssetsPayload
+	var after *mondoov1.String
+	for {
+		var q struct {
+			Assets AssetsPayload `graphql:"assets(spaceMrn: $spaceMrn, first: $first, after: $after)"`
+		}
+		variables := map[string]interface{}{
+			"spaceMrn": mondoov1.String(spaceMrn),
+			"first":    mondoov1.Int(assetsPageSize),
+			"after":    after,
+		}
 
-	err := c.Query(ctx, &q, variables)
-	if err != nil {
-		return AssetsPayload{}, err
-	}
+		err := c.Query(ctx, &q, variables)
+		if err != nil {
+			return AssetsPayload{}, err
+		}
 
-	return q.Assets, nil
+		all.TotalCount = q.Assets.TotalCount
+		all.Edges = append(all.Edges, q.Assets.Edges...)
+		if !q.Assets.PageInfo.HasNextPage {
+			return all, nil
+		}
+
+		// A next page without a new cursor would repeat the same page forever.
+		next := q.Assets.PageInfo.EndCursor
+		if next == "" || (after != nil && string(*after) == next) {
+			return AssetsPayload{}, fmt.Errorf("failed to list the assets of %s: the API reported another page without a new cursor after %d of %d assets", spaceMrn, len(all.Edges), all.TotalCount)
+		}
+		after = ToPtr(mondoov1.String(next))
+	}
 }
 
 func (c *ExtendedGqlClient) SetScimGroupMapping(ctx context.Context, orgMrn string, group string, mappings []mondoov1.ScimGroupMapping) error {
