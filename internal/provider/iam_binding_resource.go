@@ -60,6 +60,15 @@ resource "mondoo_iam_binding" "security_team_permissions" {
   resource_mrn = mondoo_workspace.my_workspace.mrn
   roles        = ["//iam.api.mondoo.app/roles/viewer"]
 }
+
+# Grant a team a base role plus fine-grained permissions on a space.
+# List them all in one binding: each binding sets the complete list of
+# roles the identity holds on the resource.
+resource "mondoo_iam_binding" "secops_permissions" {
+  identity_mrn = mondoo_team.secops.mrn
+  resource_mrn = mondoo_space.production.mrn
+  roles        = ["viewer", "exception-manager", "ticket-creator", "audit-log-viewer"]
+}
 ` + "```",
 
 		Attributes: map[string]schema.Attribute{
@@ -78,7 +87,7 @@ resource "mondoo_iam_binding" "security_team_permissions" {
 				},
 			},
 			"roles": schema.ListAttribute{
-				MarkdownDescription: `List of role names to assign to the identity on the resource. Can be specified as short names (e.g. "editor") or full MRNs (e.g. "//iam.api.mondoo.app/roles/editor"). Available roles: integrations-manager, sla-manager, policy-manager, policy-editor, ticket-manager, ticket-creator, exceptions-requester, query-pack-manager, query-pack-editor, viewer, editor, owner.`,
+				MarkdownDescription: `List of role names to assign to the identity on the resource. Can be specified as short names (e.g. "editor") or full MRNs (e.g. "//iam.api.mondoo.app/roles/editor"). Combine a base role (viewer, editor, or owner) with fine-grained permissions in the same list, e.g. ["viewer", "exception-manager"]. The list replaces every role the identity holds on the resource, so use one mondoo_iam_binding per identity and resource. For every role and permission you can assign, see [Manage Team Members](https://mondoo.com/docs/maintain/access/team_members/).`,
 				Required:            true,
 				ElementType:         types.StringType,
 				PlanModifiers: []planmodifier.List{
