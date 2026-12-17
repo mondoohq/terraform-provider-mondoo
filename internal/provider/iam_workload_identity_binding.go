@@ -105,7 +105,7 @@ func (r *IAMWorkloadIdentityBindingResource) Schema(ctx context.Context, req res
 				},
 			},
 			"roles": schema.ListAttribute{
-				MarkdownDescription: `List of role names to assign to the binding. Can be specified as short names (e.g. "editor") or full MRNs (e.g. "//iam.api.mondoo.app/roles/editor"). Available roles: integrations-manager, sla-manager, policy-manager, policy-editor, ticket-manager, ticket-creator, exceptions-requester, query-pack-manager, query-pack-editor, viewer, editor, owner.`,
+				MarkdownDescription: `List of role names to assign to the binding. Can be specified as short names (e.g. "editor") or full MRNs (e.g. "//iam.api.mondoo.app/roles/editor"). Combine a base role (viewer, editor, or owner) with fine-grained permissions in the same list, e.g. ["viewer", "exception-manager"]. Changing the list destroys and recreates the binding. For every role and permission you can assign, see [Manage Team Members](https://mondoo.com/docs/maintain/access/team_members/).`,
 				ElementType:         types.StringType,
 				Optional:            true,
 				Computed:            true,
