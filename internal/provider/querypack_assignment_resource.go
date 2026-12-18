@@ -208,8 +208,15 @@ func (r *queryPackAssignmentResource) Update(ctx context.Context, req resource.U
 	prior.QueryPackMrns.ElementsAs(ctx, &priorMrns, false)
 	priorSpace := space
 	if prior.SpaceID.ValueString() != "" {
-		priorSpace, _ = r.client.ComputeSpace(prior.SpaceID)
+		priorSpace, err = r.client.ComputeSpace(prior.SpaceID)
+		if err != nil {
+			resp.Diagnostics.AddError("Error resolving the prior space of the query pack assignment", err.Error())
+			return
+		}
 	}
+	// The space changed: the assignment no longer manages any query pack of
+	// the prior space, so unassign all of them there. Otherwise unassign only
+	// the ones the configuration dropped.
 	removed := priorMrns
 	if priorSpace == space {
 		removed = removedEntries(priorMrns, queryPackMrns)
