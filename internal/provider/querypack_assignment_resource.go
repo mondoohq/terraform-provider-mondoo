@@ -168,7 +168,26 @@ func (r *queryPackAssignmentResource) Read(ctx context.Context, req resource.Rea
 		return
 	}
 
-	// Read API call logic
+	space, err := r.client.ComputeSpace(data.SpaceID)
+	if err != nil {
+		resp.Diagnostics.AddError("Invalid Configuration", err.Error())
+		return
+	}
+
+	// Read how each configured query pack is assigned in the space
+	queryPackMrns := []string{}
+	data.QueryPackMrns.ElementsAs(ctx, &queryPackMrns, false)
+
+	assignments, err := r.client.GetContentAssignments(ctx, space.MRN(), queryPackMrns)
+	if err != nil {
+		resp.Diagnostics.AddError("Failed to read the query pack assignments", err.Error())
+		return
+	}
+	configured := data.State.ValueString()
+	if configured == "" {
+		configured = "enabled"
+	}
+	data.State = types.StringValue(readAssignmentState(configured, queryPackMrns, assignments, space.MRN()))
 
 	// Save updated data into Terraform state
 	resp.Diagnostics.Append(resp.State.Set(ctx, &data)...)

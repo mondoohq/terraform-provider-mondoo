@@ -191,54 +191,16 @@ func (r *policyAssignmentResource) Read(ctx context.Context, req resource.ReadRe
 	}
 	ctx = tflog.SetField(ctx, "scope_mrn", scopeMrn)
 
-	// Fetch active policies from API
-	activePolicies, err := r.client.GetActivePolicies(ctx, scopeMrn)
-	if err != nil {
-		resp.Diagnostics.AddError("Failed to fetch active policies", err.Error())
-		return
-	}
-
-	// Build lookup map: policyMrn -> action, filtered by assignedScope
-	policyActions := make(map[string]string)
-	for _, p := range activePolicies {
-		if string(p.AssignedScope) == scopeMrn {
-			policyActions[string(p.Mrn)] = string(p.Action)
-		}
-	}
-
-	// Check the actual state of each configured policy
+	// Read how each configured policy is assigned in the scope
 	policyMrns := []string{}
 	data.PolicyMrns.ElementsAs(ctx, &policyMrns, false)
 
-	configuredState := data.State.ValueString()
-	allMatch := true
-	for _, mrn := range policyMrns {
-		action, found := policyActions[mrn]
-		var actualState string
-		if !found {
-			actualState = "disabled"
-		} else {
-			switch action {
-			case "ACTIVE":
-				actualState = "enabled"
-			case "IGNORE":
-				actualState = "preview"
-			default:
-				actualState = "disabled"
-			}
-		}
-		if actualState != configuredState {
-			allMatch = false
-			// Report the actual state of this policy so Terraform sees the drift
-			data.State = types.StringValue(actualState)
-			break
-		}
+	assignments, err := r.client.GetContentAssignments(ctx, scopeMrn, policyMrns)
+	if err != nil {
+		resp.Diagnostics.AddError("Failed to read the policy assignments", err.Error())
+		return
 	}
-
-	if allMatch {
-		// All policies match the configured state, no drift
-		data.State = types.StringValue(configuredState)
-	}
+	data.State = types.StringValue(readAssignmentState(data.State.ValueString(), policyMrns, assignments, scopeMrn))
 
 	// Save updated data into Terraform state
 	resp.Diagnostics.Append(resp.State.Set(ctx, &data)...)
