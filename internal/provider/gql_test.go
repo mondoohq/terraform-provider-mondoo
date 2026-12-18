@@ -295,3 +295,115 @@ func TestGetAssetsStopsOnRepeatedCursor(t *testing.T) {
 	assert.Contains(t, err.Error(), "after 2 of 5 assets")
 	assert.Len(t, *requests, 2)
 }
+
+// newContentTestClient answers the content query with the given body and
+// records every request.
+func newContentTestClient(t *testing.T, body string) (*ExtendedGqlClient, *[]graphqlRequest) {
+	t.Helper()
+	var requests []graphqlRequest
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		raw, err := io.ReadAll(r.Body)
+		if err != nil {
+			http.Error(w, err.Error(), http.StatusBadRequest)
+			return
+		}
+		var req graphqlRequest
+		if err := json.Unmarshal(raw, &req); err != nil {
+			http.Error(w, err.Error(), http.StatusBadRequest)
+			return
+		}
+		requests = append(requests, req)
+		w.Header().Set("Content-Type", "application/json")
+		_, _ = io.WriteString(w, body)
+	}))
+	t.Cleanup(srv.Close)
+
+	client, err := mondoov1.NewClient(option.WithEndpoint(srv.URL), option.WithoutAuthentication())
+	require.NoError(t, err)
+	return &ExtendedGqlClient{Client: client}, &requests
+}
+
+const testSpaceMrn = "//captain.api.mondoo.app/spaces/s"
+
+// The content query reports risk-factors like any other assigned policy.
+// activePolicies leaves it out, so Read reported a space that assigns it as
+// disabled on every plan.
+func TestGetContentAssignments(t *testing.T) {
+	c, requests := newContentTestClient(t, `{"data":{"content":{"edges":[
+		{"node":{"mrn":"//policy.api.mondoo.app/policies/risk-factors","assigned":true,"action":"ACTIVE","assignedScope":"//captain.api.mondoo.app/spaces/s"}},
+		{"node":{"mrn":"//policy.api.mondoo.app/policies/preview","assigned":true,"action":"IGNORE","assignedScope":"//captain.api.mondoo.app/spaces/s"}},
+		{"node":{"mrn":"//policy.api.mondoo.app/policies/unassigned","assigned":false,"action":null,"assignedScope":null}}
+	],"pageInfo":{"endCursor":"","hasNextPage":false}}}}`)
+
+	mrns := []string{
+		"//policy.api.mondoo.app/policies/risk-factors",
+		"//policy.api.mondoo.app/policies/preview",
+		"//policy.api.mondoo.app/policies/unassigned",
+	}
+	got, err := c.GetContentAssignments(context.Background(), testSpaceMrn, mrns)
+	require.NoError(t, err)
+	assert.Equal(t, map[string]contentAssignment{
+		"//policy.api.mondoo.app/policies/risk-factors": {Action: "ACTIVE", AssignedScope: testSpaceMrn},
+		"//policy.api.mondoo.app/policies/preview":      {Action: "IGNORE", AssignedScope: testSpaceMrn},
+	}, got)
+
+	require.Len(t, *requests, 1)
+	var input struct {
+		ScopeMrn    string   `json:"scopeMrn"`
+		CatalogType string   `json:"catalogType"`
+		ContentMrns []string `json:"contentMrns"`
+		Limit       int      `json:"limit"`
+	}
+	require.NoError(t, json.Unmarshal((*requests)[0].Variables["input"], &input))
+	assert.Equal(t, testSpaceMrn, input.ScopeMrn)
+	assert.Equal(t, "ALL", input.CatalogType)
+	assert.Equal(t, mrns, input.ContentMrns)
+	assert.Equal(t, 3, input.Limit)
+}
+
+func TestGetContentAssignmentsNoMrns(t *testing.T) {
+	c, requests := newContentTestClient(t, `{"data":{"content":{"edges":[],"pageInfo":{"endCursor":"","hasNextPage":false}}}}`)
+	got, err := c.GetContentAssignments(context.Background(), testSpaceMrn, nil)
+	require.NoError(t, err)
+	assert.Empty(t, got)
+	assert.Empty(t, *requests, "no query without MRNs")
+}
+
+func TestGetContentAssignmentsStopsOnRepeatedCursor(t *testing.T) {
+	c, requests := newContentTestClient(t, `{"data":{"content":{"edges":[],"pageInfo":{"endCursor":"c1","hasNextPage":true}}}}`)
+	_, err := c.GetContentAssignments(context.Background(), testSpaceMrn, []string{"//policy.api.mondoo.app/policies/a"})
+	require.Error(t, err)
+	assert.Len(t, *requests, 2)
+}
+
+func TestReadAssignmentState(t *testing.T) {
+	const org = "//captain.api.mondoo.app/organizations/o"
+	assignments := map[string]contentAssignment{
+		"active":       {Action: "ACTIVE", AssignedScope: testSpaceMrn},
+		"preview":      {Action: "IGNORE", AssignedScope: testSpaceMrn},
+		"inherited":    {Action: "ACTIVE", AssignedScope: org},
+		"risk-factors": {Action: "ACTIVE", AssignedScope: testSpaceMrn},
+	}
+	cases := []struct {
+		name       string
+		configured string
+		mrns       []string
+		want       string
+	}{
+		{name: "all enabled", configured: "enabled", mrns: []string{"active", "risk-factors"}, want: "enabled"},
+		{name: "one not assigned", configured: "enabled", mrns: []string{"active", "missing"}, want: "disabled"},
+		{name: "one in preview", configured: "enabled", mrns: []string{"preview", "active"}, want: "preview"},
+		{name: "preview as configured", configured: "preview", mrns: []string{"preview"}, want: "preview"},
+		{name: "disabled and absent", configured: "disabled", mrns: []string{"missing"}, want: "disabled"},
+		{name: "disabled but assigned", configured: "disabled", mrns: []string{"missing", "active"}, want: "enabled"},
+		// Assigned by the organization, not by the space: as before, the space
+		// does not assign it.
+		{name: "inherited counts as not assigned here", configured: "enabled", mrns: []string{"inherited"}, want: "disabled"},
+		{name: "no entries", configured: "enabled", mrns: nil, want: "enabled"},
+	}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			assert.Equal(t, tc.want, readAssignmentState(tc.configured, tc.mrns, assignments, testSpaceMrn))
+		})
+	}
+}

@@ -476,22 +476,6 @@ type Policy struct {
 	Docs      mondoov1.String
 }
 
-type ActivePolicy struct {
-	Mrn           mondoov1.String
-	Name          mondoov1.String
-	Action        mondoov1.String
-	AssignedScope mondoov1.String
-}
-
-type ActivePolicyEdge struct {
-	Node ActivePolicy
-}
-
-type ActivePoliciesConnection struct {
-	TotalCount int
-	Edges      []ActivePolicyEdge
-}
-
 type PolicyNode struct {
 	Policy Policy
 }
@@ -617,29 +601,113 @@ func (c *ExtendedGqlClient) GetPolicy(ctx context.Context, policyMrn string, spa
 	return &q.Policy, nil
 }
 
-func (c *ExtendedGqlClient) GetActivePolicies(ctx context.Context, scopeMrn string) ([]ActivePolicy, error) {
-	var q struct {
-		ActivePolicies ActivePoliciesConnection `graphql:"activePolicies(input: $input)"`
+// contentAssignment is how one policy or query pack is assigned in a scope,
+// as the content query reports it. Action is empty when nothing assigns it.
+type contentAssignment struct {
+	Action        string
+	AssignedScope string
+}
+
+// GetContentAssignments returns the assignment of each of the given policies or
+// query packs in the scope, keyed by MRN. It reads the content query, which
+// reports every assigned policy, risk factors and other built-in policies
+// included; activePolicies leaves those out.
+func (c *ExtendedGqlClient) GetContentAssignments(ctx context.Context, scopeMrn string, mrns []string) (map[string]contentAssignment, error) {
+	res := make(map[string]contentAssignment, len(mrns))
+	if len(mrns) == 0 {
+		return res, nil
+	}
+	list := make([]mondoov1.String, 0, len(mrns))
+	for _, mrn := range mrns {
+		list = append(list, mondoov1.String(mrn))
 	}
 
-	input := mondoov1.ActivePoliciesInput{
-		ScopeMrn: mondoov1.String(scopeMrn),
-	}
+	var after *mondoov1.String
+	for {
+		var q struct {
+			Content struct {
+				Edges []struct {
+					Node struct {
+						Policy struct {
+							Mrn           string
+							Assigned      bool
+							Action        *string
+							AssignedScope *string
+						} `graphql:"... on Policy"`
+					}
+				}
+				PageInfo struct {
+					EndCursor   string
+					HasNextPage bool
+				}
+			} `graphql:"content(input: $input)"`
+		}
+		variables := map[string]interface{}{
+			"input": mondoov1.ContentSearchInput{
+				ScopeMrn:    mondoov1.String(scopeMrn),
+				CatalogType: mondoov1.CatalogTypeAll,
+				ContentMrns: &list,
+				Limit:       mondoov1.NewIntPtr(mondoov1.Int(len(mrns))),
+				After:       after,
+			},
+		}
+		if err := c.Query(ctx, &q, variables); err != nil {
+			return nil, err
+		}
 
-	variables := map[string]interface{}{
-		"input": input,
+		for _, edge := range q.Content.Edges {
+			p := edge.Node.Policy
+			if p.Mrn == "" || !p.Assigned {
+				continue
+			}
+			a := contentAssignment{}
+			if p.Action != nil {
+				a.Action = *p.Action
+			}
+			if p.AssignedScope != nil {
+				a.AssignedScope = *p.AssignedScope
+			}
+			res[p.Mrn] = a
+		}
+		if !q.Content.PageInfo.HasNextPage {
+			return res, nil
+		}
+		next := q.Content.PageInfo.EndCursor
+		if next == "" || (after != nil && string(*after) == next) {
+			return nil, fmt.Errorf("failed to read the assignments in %s: the API reported another page without a new cursor", scopeMrn)
+		}
+		after = ToPtr(mondoov1.String(next))
 	}
+}
 
-	err := c.Query(ctx, &q, variables)
-	if err != nil {
-		return nil, err
+// assignmentStateIn returns the state of one policy or query pack in the scope:
+// "enabled" when the scope assigns it as active, "preview" when it assigns it
+// in preview, and "disabled" when the scope itself does not assign it.
+func assignmentStateIn(a contentAssignment, assigned bool, scopeMrn string) string {
+	if !assigned || a.AssignedScope != scopeMrn {
+		return "disabled"
 	}
+	switch a.Action {
+	case "ACTIVE":
+		return "enabled"
+	case "IGNORE":
+		return "preview"
+	default:
+		return "disabled"
+	}
+}
 
-	policies := make([]ActivePolicy, 0, len(q.ActivePolicies.Edges))
-	for _, edge := range q.ActivePolicies.Edges {
-		policies = append(policies, edge.Node)
+// readAssignmentState returns the state to store for an assignment resource:
+// the configured state when every listed entry has it, otherwise the actual
+// state of the first entry that differs, so the plan shows the drift.
+func readAssignmentState(configured string, mrns []string, assignments map[string]contentAssignment, scopeMrn string) string {
+	for _, mrn := range mrns {
+		a, ok := assignments[mrn]
+		if actual := assignmentStateIn(a, ok, scopeMrn); actual != configured {
+			return actual
+		}
 	}
-	return policies, nil
+	return configured
 }
 
 func (c *ExtendedGqlClient) AssignPolicy(ctx context.Context, spaceMrn string, action mondoov1.PolicyAction, policyMrns []string) error {

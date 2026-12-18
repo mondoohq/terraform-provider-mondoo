@@ -120,6 +120,42 @@ resource "mondoo_policy_assignment" "scope_mrn" {
 `, orgID, state)
 }
 
+// risk-factors is a built-in policy that activePolicies leaves out. Read must
+// still see it as assigned: the test framework fails a step whose plan is not
+// empty after apply.
+func TestAccPolicyAssignmentRiskFactors(t *testing.T) {
+	orgID, err := getOrgId()
+	if err != nil {
+		t.Fatal(err)
+	}
+	resource.Test(t, resource.TestCase{
+		PreCheck:                 func() { testAccPreCheck(t) },
+		ProtoV6ProviderFactories: testAccProtoV6ProviderFactories,
+		Steps: []resource.TestStep{
+			{
+				Config: fmt.Sprintf(`
+resource "mondoo_space" "risk_factors" {
+  org_id = %[1]q
+  name   = "policy-assignment-risk-factors"
+}
+
+resource "mondoo_policy_assignment" "risk_factors" {
+  scope_mrn = mondoo_space.risk_factors.mrn
+
+  policies = [
+    "//policy.api.mondoo.app/policies/mondoo-aws-security",
+    "//policy.api.mondoo.app/policies/risk-factors",
+  ]
+}
+`, orgID),
+				Check: resource.ComposeAggregateTestCheckFunc(
+					resource.TestCheckResourceAttr("mondoo_policy_assignment.risk_factors", "state", "enabled"),
+				),
+			},
+		},
+	})
+}
+
 func TestRemovedEntries(t *testing.T) {
 	cases := []struct {
 		name           string
