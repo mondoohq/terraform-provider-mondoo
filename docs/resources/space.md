@@ -163,6 +163,9 @@ Import is supported using the following syntax:
 The [`terraform import` command](https://developer.hashicorp.com/terraform/cli/commands/import) can be used, for example:
 
 ```shell
-# Import using space MRN.
+# Import using the space MRN.
 terraform import mondoo_space.my_space "//captain.api.mondoo.app/spaces/hungry-poet-123456"
+
+# Import using the space ID.
+terraform import mondoo_space.my_space "hungry-poet-123456"
 ```

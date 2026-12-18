@@ -119,3 +119,29 @@ resource "mondoo_policy_assignment" "scope_mrn" {
 }
 `, orgID, state)
 }
+
+func TestRemovedEntries(t *testing.T) {
+	cases := []struct {
+		name           string
+		prior, planned []string
+		want           []string
+	}{
+		{name: "one removed", prior: []string{"a", "b", "c"}, planned: []string{"a", "c"}, want: []string{"b"}},
+		{name: "keeps the order of prior", prior: []string{"c", "b", "a"}, planned: []string{"b"}, want: []string{"c", "a"}},
+		{name: "only additions", prior: []string{"a"}, planned: []string{"a", "b"}, want: []string{}},
+		{name: "same list in another order", prior: []string{"a", "b"}, planned: []string{"b", "a"}, want: []string{}},
+		{name: "all removed", prior: []string{"a", "b"}, planned: []string{}, want: []string{"a", "b"}},
+		{name: "no prior", prior: nil, planned: []string{"a"}, want: []string{}},
+	}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			got := removedEntries(tc.prior, tc.planned)
+			if got == nil {
+				t.Fatalf("removedEntries returned nil, want an empty list")
+			}
+			if fmt.Sprint(got) != fmt.Sprint(tc.want) {
+				t.Errorf("removedEntries(%v, %v) = %v, want %v", tc.prior, tc.planned, got, tc.want)
+			}
+		})
+	}
+}

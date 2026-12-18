@@ -9,6 +9,7 @@ import (
 
 	"github.com/hashicorp/terraform-plugin-testing/helper/acctest"
 	"github.com/hashicorp/terraform-plugin-testing/helper/resource"
+	"github.com/hashicorp/terraform-plugin-testing/terraform"
 )
 
 func TestAccSpaceResource(t *testing.T) {
@@ -34,6 +35,19 @@ func TestAccSpaceResource(t *testing.T) {
 				ResourceName:      "mondoo_space.test",
 				ImportState:       true,
 				ImportStateVerify: true,
+			},
+			// ImportState testing with the space MRN, as the docs show it
+			{
+				ResourceName:      "mondoo_space.test",
+				ImportState:       true,
+				ImportStateVerify: true,
+				ImportStateIdFunc: func(s *terraform.State) (string, error) {
+					rs, ok := s.RootModule().Resources["mondoo_space.test"]
+					if !ok {
+						return "", fmt.Errorf("mondoo_space.test not found in state")
+					}
+					return rs.Primary.Attributes["mrn"], nil
+				},
 			},
 			// Update and Read testing
 			{
@@ -255,4 +269,40 @@ resource "mondoo_space" "test" {
 		terminated, unused, garbage, vuln, eol, cases,
 		requireApproval, allowIndefinite, allowSelfApproval,
 	)
+}
+
+func TestSpaceMrnFromImportID(t *testing.T) {
+	cases := []struct {
+		name    string
+		id      string
+		want    string
+		wantErr bool
+	}{
+		{name: "space ID", id: "my-space-123456", want: "//captain.api.mondoo.app/spaces/my-space-123456"},
+		// The documented import ID. It was prefixed a second time, and the API
+		// refused the resulting MRN with PermissionDenied.
+		{name: "space MRN", id: "//captain.api.mondoo.app/spaces/my-space-123456", want: "//captain.api.mondoo.app/spaces/my-space-123456"},
+		{name: "empty", id: "", wantErr: true},
+		{name: "prefix only", id: "//captain.api.mondoo.app/spaces/", wantErr: true},
+		{name: "organization MRN", id: "//captain.api.mondoo.app/organizations/my-org-123456", wantErr: true},
+		{name: "space MRN with a trailing path", id: "//captain.api.mondoo.app/spaces/my-space-123456/assets/x", wantErr: true},
+		{name: "space ID with a space", id: "my space", wantErr: true},
+	}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			got, err := spaceMrnFromImportID(tc.id)
+			if tc.wantErr {
+				if err == nil {
+					t.Fatalf("spaceMrnFromImportID(%q) = %q, want an error", tc.id, got)
+				}
+				return
+			}
+			if err != nil {
+				t.Fatalf("spaceMrnFromImportID(%q): %v", tc.id, err)
+			}
+			if got != tc.want {
+				t.Errorf("spaceMrnFromImportID(%q) = %q, want %q", tc.id, got, tc.want)
+			}
+		})
+	}
 }

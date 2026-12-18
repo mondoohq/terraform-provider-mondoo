@@ -150,6 +150,10 @@ func (r *queryPackAssignmentResource) Create(ctx context.Context, req resource.C
 		return
 	}
 
+	// space_id is computed when the configuration leaves it out: store the
+	// space the assignment was made in, or it stays unknown after apply.
+	data.SpaceID = types.StringValue(space.ID())
+
 	// Save data into Terraform state
 	resp.Diagnostics.Append(resp.State.Set(ctx, &data)...)
 }
@@ -192,6 +196,36 @@ func (r *queryPackAssignmentResource) Update(ctx context.Context, req resource.U
 	queryPackMrns := []string{}
 	data.QueryPackMrns.ElementsAs(ctx, &queryPackMrns, false)
 
+	// Unassign the query packs the configuration no longer lists. When the
+	// space changed, every query pack of the prior space is no longer managed
+	// there. An empty list must not reach UnassignPolicy.
+	var prior queryPackAssignmentsResourceModel
+	resp.Diagnostics.Append(req.State.Get(ctx, &prior)...)
+	if resp.Diagnostics.HasError() {
+		return
+	}
+	priorMrns := []string{}
+	prior.QueryPackMrns.ElementsAs(ctx, &priorMrns, false)
+	priorSpace := space
+	if prior.SpaceID.ValueString() != "" {
+		priorSpace, _ = r.client.ComputeSpace(prior.SpaceID)
+	}
+	removed := priorMrns
+	if priorSpace == space {
+		removed = removedEntries(priorMrns, queryPackMrns)
+	}
+	if len(removed) > 0 {
+		tflog.Debug(ctx, "Unassigning query packs removed from the assignment", map[string]interface{}{"querypacks": removed, "space_mrn": priorSpace.MRN()})
+		if err := r.client.UnassignPolicy(ctx, priorSpace.MRN(), removed); err != nil {
+			resp.Diagnostics.AddError(
+				"Error updating query pack assignment",
+				fmt.Sprintf("Error unassigning query packs removed from the assignment: %s\nSpace: %s\nQueryPacks: %s",
+					err, priorSpace.MRN(), strings.Join(removed, "\n")),
+			)
+			return
+		}
+	}
+
 	state := data.State.ValueString()
 	tflog.Debug(ctx, "Updating query pack assignment")
 	// default action is active
@@ -219,6 +253,8 @@ func (r *queryPackAssignmentResource) Update(ctx context.Context, req resource.U
 		)
 		return
 	}
+
+	data.SpaceID = types.StringValue(space.ID())
 
 	// Save updated data into Terraform state
 	resp.Diagnostics.Append(resp.State.Set(ctx, &data)...)

@@ -6,6 +6,7 @@ package provider
 import (
 	"context"
 	"fmt"
+	"strings"
 
 	"github.com/hashicorp/terraform-plugin-framework/attr"
 	"github.com/hashicorp/terraform-plugin-framework/diag"
@@ -601,7 +602,11 @@ func (r *SpaceResource) Delete(ctx context.Context, req resource.DeleteRequest, 
 }
 
 func (r *SpaceResource) ImportState(ctx context.Context, req resource.ImportStateRequest, resp *resource.ImportStateResponse) {
-	mrn := spacePrefix + req.ID
+	mrn, err := spaceMrnFromImportID(req.ID)
+	if err != nil {
+		resp.Diagnostics.AddError("Invalid import ID", err.Error())
+		return
+	}
 	spacePayload, err := r.client.GetSpace(ctx, mrn)
 	if err != nil {
 		resp.Diagnostics.
@@ -631,6 +636,21 @@ func (r *SpaceResource) ImportState(ctx context.Context, req resource.ImportStat
 	}
 
 	resp.State.Set(ctx, &model)
+}
+
+// spaceMrnFromImportID returns the space MRN for an import ID that is either a
+// space ID ("my-space-123456") or a space MRN
+// ("//captain.api.mondoo.app/spaces/my-space-123456"). The documented import
+// uses the MRN, so it must not be prefixed a second time.
+func spaceMrnFromImportID(importID string) (string, error) {
+	spaceID := strings.TrimPrefix(importID, spacePrefix)
+	if spaceID == "" || strings.ContainsAny(spaceID, "/ \t\n") {
+		return "", fmt.Errorf(
+			"expected a space ID, such as \"my-space-123456\", or a space MRN, such as \"%smy-space-123456\", got %q",
+			spacePrefix, importID,
+		)
+	}
+	return spacePrefix + spaceID, nil
 }
 
 func ExpandSpaceSettings(settings *SpaceSettingsInput) *mondoov1.SpaceSettingsInput {
