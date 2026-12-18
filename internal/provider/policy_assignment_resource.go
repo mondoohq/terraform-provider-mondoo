@@ -266,6 +266,26 @@ func (r *policyAssignmentResource) Update(ctx context.Context, req resource.Upda
 	policyMrns := []string{}
 	data.PolicyMrns.ElementsAs(ctx, &policyMrns, false)
 
+	// Unassign the policies the configuration no longer lists. An empty list
+	// must not reach UnassignPolicy.
+	var prior policyAssignmentsResourceModel
+	resp.Diagnostics.Append(req.State.Get(ctx, &prior)...)
+	if resp.Diagnostics.HasError() {
+		return
+	}
+	priorMrns := []string{}
+	prior.PolicyMrns.ElementsAs(ctx, &priorMrns, false)
+	if removed := removedEntries(priorMrns, policyMrns); len(removed) > 0 {
+		tflog.Debug(ctx, "Unassigning policies removed from the assignment", map[string]interface{}{"policies": removed})
+		if err := r.client.UnassignPolicy(ctx, scopeMrn, removed); err != nil {
+			resp.Diagnostics.AddError(
+				"Error updating policy assignment",
+				fmt.Sprintf("Error unassigning policies removed from the assignment: %s", err),
+			)
+			return
+		}
+	}
+
 	state := data.State.ValueString()
 	tflog.Debug(ctx, "Updating policy assignment")
 	// default action is active
@@ -330,4 +350,22 @@ func (r *policyAssignmentResource) Delete(ctx context.Context, req resource.Dele
 		)
 		return
 	}
+}
+
+// removedEntries returns the entries of prior that planned no longer lists, in
+// the order of prior. An assignment update unassigns them, as a delete of the
+// whole resource would; without it they stay assigned while the resource no
+// longer manages them.
+func removedEntries(prior, planned []string) []string {
+	keep := make(map[string]struct{}, len(planned))
+	for _, entry := range planned {
+		keep[entry] = struct{}{}
+	}
+	removed := []string{}
+	for _, entry := range prior {
+		if _, ok := keep[entry]; !ok {
+			removed = append(removed, entry)
+		}
+	}
+	return removed
 }
