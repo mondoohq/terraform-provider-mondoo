@@ -22,7 +22,10 @@ import (
 )
 
 // Ensure provider defined types fully satisfy framework interfaces.
-var _ resource.Resource = (*customQueryPackResource)(nil)
+var (
+	_ resource.Resource               = (*customQueryPackResource)(nil)
+	_ resource.ResourceWithModifyPlan = (*customQueryPackResource)(nil)
+)
 
 func NewCustomQueryPackResource() resource.Resource {
 	return &customQueryPackResource{}
@@ -216,23 +219,40 @@ func (r *customQueryPackResource) Read(ctx context.Context, req resource.ReadReq
 		return
 	}
 
-	//  check if the local content has changed, if so, update the query pack
-	policyBundleData, checksum, err := r.getContent(data)
-	if err != nil {
-		resp.Diagnostics.AddError(
-			"Unable to read content from file "+data.Source.ValueString(),
-			"Unable to read content from file "+data.Source.ValueString(),
-		)
-		return
-	}
-
-	if data.Crc32Checksum.ValueString() != checksum {
-		data.Content = types.StringValue(string(policyBundleData))
-		data.Crc32Checksum = types.StringValue(checksum)
-	}
+	// Keep the content and checksum of the last upload. Copying the local
+	// file's checksum here made a changed file look uploaded, so the plan
+	// showed no change and the query pack was never updated. ModifyPlan compares the
+	// file with the last upload instead.
 
 	// Save updated data into Terraform state
 	resp.Diagnostics.Append(resp.State.Set(ctx, &data)...)
+}
+
+// ModifyPlan plans an update when the file in source no longer matches the
+// content of the last upload.
+func (r *customQueryPackResource) ModifyPlan(ctx context.Context, req resource.ModifyPlanRequest, resp *resource.ModifyPlanResponse) {
+	// Nothing to compare on create or destroy.
+	if req.State.Raw.IsNull() || req.Plan.Raw.IsNull() {
+		return
+	}
+
+	var plan, state customQueryPackResourceModel
+	resp.Diagnostics.Append(req.Plan.Get(ctx, &plan)...)
+	resp.Diagnostics.Append(req.State.Get(ctx, &state)...)
+	if resp.Diagnostics.HasError() {
+		return
+	}
+
+	changed, err := sourceChanged(plan.Source, state.Crc32Checksum)
+	if err != nil {
+		resp.Diagnostics.AddAttributeError(path.Root("source"), "Unable to read content from file "+plan.Source.ValueString(), err.Error())
+		return
+	}
+	if !changed {
+		return
+	}
+	resp.Diagnostics.Append(resp.Plan.SetAttribute(ctx, path.Root("content"), types.StringUnknown())...)
+	resp.Diagnostics.Append(resp.Plan.SetAttribute(ctx, path.Root("crc32c"), types.StringUnknown())...)
 }
 
 func (r *customQueryPackResource) Update(ctx context.Context, req resource.UpdateRequest, resp *resource.UpdateResponse) {

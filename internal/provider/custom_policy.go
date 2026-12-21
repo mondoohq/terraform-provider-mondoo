@@ -23,7 +23,10 @@ import (
 )
 
 // Ensure provider defined types fully satisfy framework interfaces.
-var _ resource.Resource = (*customPolicyResource)(nil)
+var (
+	_ resource.Resource               = (*customPolicyResource)(nil)
+	_ resource.ResourceWithModifyPlan = (*customPolicyResource)(nil)
+)
 
 func NewCustomPolicyResource() resource.Resource {
 	return &customPolicyResource{}
@@ -148,6 +151,20 @@ func newCrc32Checksum(data []byte) string {
 	return fmt.Sprintf("%x", checksum)
 }
 
+// sourceChanged reports whether the file at source differs from the content
+// whose checksum the state recorded at the last upload. It is false when no
+// source is configured.
+func sourceChanged(source, uploadedChecksum types.String) (bool, error) {
+	if source.IsNull() || source.IsUnknown() {
+		return false, nil
+	}
+	data, err := os.ReadFile(source.ValueString())
+	if err != nil {
+		return false, err
+	}
+	return newCrc32Checksum(data) != uploadedChecksum.ValueString(), nil
+}
+
 func (r *customPolicyResource) getContent(data customPolicyResourceModel) ([]byte, string, error) {
 	var policyBundleData []byte
 	if !data.Content.IsNull() && !data.Source.IsNull() {
@@ -240,23 +257,40 @@ func (r *customPolicyResource) Read(ctx context.Context, req resource.ReadReques
 		return
 	}
 
-	//  check if the local content has changed, if so, update the policy
-	policyBundleData, checksum, err := r.getContent(data)
-	if err != nil {
-		resp.Diagnostics.AddError(
-			"Unable to read content from file "+data.Source.ValueString(),
-			"Unable to read content from file "+data.Source.ValueString(),
-		)
-		return
-	}
-
-	if data.Crc32Checksum.ValueString() != checksum {
-		data.Content = types.StringValue(string(policyBundleData))
-		data.Crc32Checksum = types.StringValue(checksum)
-	}
+	// Keep the content and checksum of the last upload. Copying the local
+	// file's checksum here made a changed file look uploaded, so the plan
+	// showed no change and the policy was never updated. ModifyPlan compares the
+	// file with the last upload instead.
 
 	// Save updated data into Terraform state
 	resp.Diagnostics.Append(resp.State.Set(ctx, &data)...)
+}
+
+// ModifyPlan plans an update when the file in source no longer matches the
+// content of the last upload.
+func (r *customPolicyResource) ModifyPlan(ctx context.Context, req resource.ModifyPlanRequest, resp *resource.ModifyPlanResponse) {
+	// Nothing to compare on create or destroy.
+	if req.State.Raw.IsNull() || req.Plan.Raw.IsNull() {
+		return
+	}
+
+	var plan, state customPolicyResourceModel
+	resp.Diagnostics.Append(req.Plan.Get(ctx, &plan)...)
+	resp.Diagnostics.Append(req.State.Get(ctx, &state)...)
+	if resp.Diagnostics.HasError() {
+		return
+	}
+
+	changed, err := sourceChanged(plan.Source, state.Crc32Checksum)
+	if err != nil {
+		resp.Diagnostics.AddAttributeError(path.Root("source"), "Unable to read content from file "+plan.Source.ValueString(), err.Error())
+		return
+	}
+	if !changed {
+		return
+	}
+	resp.Diagnostics.Append(resp.Plan.SetAttribute(ctx, path.Root("content"), types.StringUnknown())...)
+	resp.Diagnostics.Append(resp.Plan.SetAttribute(ctx, path.Root("crc32c"), types.StringUnknown())...)
 }
 
 func (r *customPolicyResource) Update(ctx context.Context, req resource.UpdateRequest, resp *resource.UpdateResponse) {
