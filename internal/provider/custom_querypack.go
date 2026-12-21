@@ -132,7 +132,9 @@ func (r *customQueryPackResource) Configure(_ context.Context, req resource.Conf
 
 func (r *customQueryPackResource) getContent(data customQueryPackResourceModel) ([]byte, string, error) {
 	var policyBundleData []byte
-	if !data.Content.IsNull() && !data.Source.IsNull() {
+	// source and content are mutually exclusive (ExactlyOneOf), so a known
+	// source means the data comes from that file; content is computed then.
+	if !data.Source.IsNull() && !data.Source.IsUnknown() {
 		// load content from file
 		content, err := os.ReadFile(data.Source.ValueString())
 		if err != nil {
