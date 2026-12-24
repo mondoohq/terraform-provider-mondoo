@@ -61,7 +61,7 @@ resource "mondoo_exception" "attack_surface_finding" {
 - `check_mrns` (List of String) List of check MRNs to set exceptions for. If set, `vulnerability_mrns` and `finding_mrns` must not be set.
 - `exception_id` (String) The ID of the exception. Mondoo replaces the exception on every change, so the ID changes on update.
 - `finding_mrns` (List of String) List of finding MRNs to set exceptions for, such as the web and port scan findings of Attack Surface (`//fex.api.mondoo.app/findings/...`). Each finding must exist in the space. If set, `check_mrns` and `vulnerability_mrns` must not be set.
-- `justification` (String) Description of why the exception is required.
+- `justification` (String) Description of why the exception is required. Must be set to create or change an exception with the action `RISK_ACCEPTED`, which is the default action.
 - `scope_mrn` (String) The MRN of the scope (either asset MRN or space MRN).
 - `valid_until` (String) The date when the exception is no longer valid, in the format `YYYY-MM-DD`. Leave it unset for an exception without an end date ("Indefinitely" in the Mondoo console); the space's settings must allow exceptions without an end date.
 - `vulnerability_mrns` (List of String) List of vulnerability MRNs to set exceptions for. If set, `check_mrns` and `finding_mrns` must not be set.
