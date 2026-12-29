@@ -3,7 +3,7 @@ module go.mondoo.com/terraform-provider-mondoo
 go 1.26.10
 
 require (
-	github.com/go-viper/mapstructure/v2 v2.5.0
+	github.com/go-viper/mapstructure/v2 v2.6.0
 	github.com/hashicorp/copywrite v0.25.3
 	github.com/hashicorp/terraform-plugin-docs v0.25.0
 	github.com/hashicorp/terraform-plugin-framework v1.19.0
