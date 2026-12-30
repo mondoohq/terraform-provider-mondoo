@@ -416,9 +416,39 @@ func fakeCredentialFactories(client *ExtendedGqlClient) map[string]func() (tfpro
 	}
 }
 
+// TestCredentialSpecsMatchCases names the field that differs. The lifecycle
+// tests would only report an unexpected plan for its resource.
+func TestCredentialSpecsMatchCases(t *testing.T) {
+	t.Parallel()
+	specs := map[string]credentialSpec{}
+	for _, spec := range credentialSpecs {
+		specs[spec.suffix] = spec
+	}
+	require.Len(t, credentialCases, len(specs), "every credential kind needs a test case")
+
+	for _, c := range credentialCases {
+		spec, ok := specs[c.suffix]
+		if !assert.True(t, ok, "no credential spec for %s", c.suffix) {
+			continue
+		}
+		assert.Equal(t, c.kind, string(spec.kind), "kind of %s", c.suffix)
+
+		// Compare the fields without their test values.
+		want := map[string]credentialCaseField{}
+		for _, f := range c.fields {
+			f.value = ""
+			want[f.name] = f
+		}
+		got := map[string]credentialCaseField{}
+		for _, f := range spec.fields {
+			got[f.name] = credentialCaseField{name: f.name, api: f.apiName(), secret: f.secret, optional: f.optional, rewritten: f.rewritten}
+		}
+		assert.Equal(t, want, got, "fields of %s", c.suffix)
+	}
+}
+
 func TestCredentialResources(t *testing.T) {
 	t.Parallel()
-	require.Len(t, credentialCases, len(credentialSpecs), "every credential kind needs a test case")
 	api, client := newFakeCredentialAPI(t)
 
 	received := func(revision int, withOptional bool) resource.TestCheckFunc {
