@@ -27,9 +27,10 @@ var _ resource.ResourceWithImportState = (*credentialResource)(nil)
 // credentialDescription is what every credential resource adds to its own
 // description.
 const credentialDescription = "Integrations that accept a `credential_mrn` authenticate with the credential through its `mrn`. " +
+	"The credential has to belong to the same organization or space as the integration. " +
 	"Mondoo checks the credential with its vendor when you create it or change its values, and refuses it if the vendor does.\n\n" +
 	"A credential that an integration uses can't be deleted. Changing `org_id` or `space_id` replaces the credential, " +
-	"so set `create_before_destroy` in its `lifecycle` block if an integration uses it."
+	"so that isn't possible either while an integration uses it."
 
 // credentialResource implements every mondoo_credential_* resource. The kinds
 // differ only in their fields, which the spec describes.

@@ -3,15 +3,15 @@
 page_title: "mondoo_credential_entra_certificate Resource - terraform-provider-mondoo"
 subcategory: ""
 description: |-
-  Microsoft Entra ID app registration with a certificate, stored in Mondoo. Integrations that accept a credential_mrn authenticate with the credential through its mrn. Mondoo checks the credential with its vendor when you create it or change its values, and refuses it if the vendor does.
-  A credential that an integration uses can't be deleted. Changing org_id or space_id replaces the credential, so set create_before_destroy in its lifecycle block if an integration uses it.
+  Microsoft Entra ID app registration with a certificate, stored in Mondoo. Integrations that accept a credential_mrn authenticate with the credential through its mrn. The credential has to belong to the same organization or space as the integration. Mondoo checks the credential with its vendor when you create it or change its values, and refuses it if the vendor does.
+  A credential that an integration uses can't be deleted. Changing org_id or space_id replaces the credential, so that isn't possible either while an integration uses it.
 ---
 
 # mondoo_credential_entra_certificate (Resource)
 
-Microsoft Entra ID app registration with a certificate, stored in Mondoo. Integrations that accept a `credential_mrn` authenticate with the credential through its `mrn`. Mondoo checks the credential with its vendor when you create it or change its values, and refuses it if the vendor does.
+Microsoft Entra ID app registration with a certificate, stored in Mondoo. Integrations that accept a `credential_mrn` authenticate with the credential through its `mrn`. The credential has to belong to the same organization or space as the integration. Mondoo checks the credential with its vendor when you create it or change its values, and refuses it if the vendor does.
 
-A credential that an integration uses can't be deleted. Changing `org_id` or `space_id` replaces the credential, so set `create_before_destroy` in its `lifecycle` block if an integration uses it.
+A credential that an integration uses can't be deleted. Changing `org_id` or `space_id` replaces the credential, so that isn't possible either while an integration uses it.
 
 ## Example Usage
 

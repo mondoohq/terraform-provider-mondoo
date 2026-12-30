@@ -3,15 +3,15 @@
 page_title: "mondoo_credential_aws Resource - terraform-provider-mondoo"
 subcategory: ""
 description: |-
-  AWS access key, stored in Mondoo. Integrations that accept a credential_mrn authenticate with the credential through its mrn. Mondoo checks the credential with its vendor when you create it or change its values, and refuses it if the vendor does.
-  A credential that an integration uses can't be deleted. Changing org_id or space_id replaces the credential, so set create_before_destroy in its lifecycle block if an integration uses it.
+  AWS access key, stored in Mondoo. Integrations that accept a credential_mrn authenticate with the credential through its mrn. The credential has to belong to the same organization or space as the integration. Mondoo checks the credential with its vendor when you create it or change its values, and refuses it if the vendor does.
+  A credential that an integration uses can't be deleted. Changing org_id or space_id replaces the credential, so that isn't possible either while an integration uses it.
 ---
 
 # mondoo_credential_aws (Resource)
 
-AWS access key, stored in Mondoo. Integrations that accept a `credential_mrn` authenticate with the credential through its `mrn`. Mondoo checks the credential with its vendor when you create it or change its values, and refuses it if the vendor does.
+AWS access key, stored in Mondoo. Integrations that accept a `credential_mrn` authenticate with the credential through its `mrn`. The credential has to belong to the same organization or space as the integration. Mondoo checks the credential with its vendor when you create it or change its values, and refuses it if the vendor does.
 
-A credential that an integration uses can't be deleted. Changing `org_id` or `space_id` replaces the credential, so set `create_before_destroy` in its `lifecycle` block if an integration uses it.
+A credential that an integration uses can't be deleted. Changing `org_id` or `space_id` replaces the credential, so that isn't possible either while an integration uses it.
 
 ## Example Usage
 
