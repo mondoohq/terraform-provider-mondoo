@@ -45,8 +45,8 @@ variable "client_secret" {
 # Store the client secret in Mondoo
 resource "mondoo_credential_entra_client_secret" "example" {
   name          = "Azure DevOps client secret"
-  tenant_id     = "00000000-0000-0000-0000-000000000000"
-  client_id     = "11111111-1111-1111-1111-111111111111"
+  tenant_id     = "ffffffff-ffff-ffff-ffff-ffffffffffff"
+  client_id     = "ffffffff-ffff-ffff-ffff-ffffffffffff"
   client_secret = var.client_secret
 }
 

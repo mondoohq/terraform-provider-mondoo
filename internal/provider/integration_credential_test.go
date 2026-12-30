@@ -17,8 +17,11 @@ import (
 	"sync"
 	"testing"
 
+	"github.com/hashicorp/terraform-plugin-framework/path"
 	"github.com/hashicorp/terraform-plugin-framework/resource/schema"
+	"github.com/hashicorp/terraform-plugin-framework/tfsdk"
 	"github.com/hashicorp/terraform-plugin-go/tfprotov6"
+	"github.com/hashicorp/terraform-plugin-go/tftypes"
 	"github.com/hashicorp/terraform-plugin-testing/helper/resource"
 	"github.com/hashicorp/terraform-plugin-testing/plancheck"
 	"github.com/hashicorp/terraform-plugin-testing/statecheck"
@@ -83,11 +86,11 @@ func integrationCredentialCases() []integrationCredentialCase {
 			name: "azure_devops", new: NewIntegrationAzureDevopsResource, credential: integrationAzureDevopsCredential,
 			options: "azureDevopsConfigurationOptions", secretKey: "clientSecret",
 			config: "auto_close_tickets = false\nauto_create_tickets = false\norganization_url = \"https://dev.azure.com/tf-acc\"",
-			owned: "tenant_id = \"00000000-0000-0000-0000-000000000000\"\n" +
-				"service_principal_id = \"11111111-1111-1111-1111-111111111111\"",
+			owned: "tenant_id = \"11111111-1111-1111-1111-111111111111\"\n" +
+				"service_principal_id = \"22222222-2222-2222-2222-222222222222\"",
 			inline: `client_secret = %s`, secret: "placeholder-1",
-			stored: "tenant_id = \"00000000-0000-0000-0000-000000000000\"\n" +
-				"client_id = \"11111111-1111-1111-1111-111111111111\"\nclient_secret = \"placeholder\"",
+			stored: "tenant_id = \"11111111-1111-1111-1111-111111111111\"\n" +
+				"client_id = \"22222222-2222-2222-2222-222222222222\"\nclient_secret = \"placeholder\"",
 		},
 		{
 			name: "slack", new: NewIntegrationSlackResource, credential: integrationSlackCredential,
@@ -152,6 +155,14 @@ func (c integrationCredentialCase) withStoredCredential(name string) string {
 	return config + c.integration(ref)
 }
 
+// secretKeys are the request fields that hold an inline secret.
+func secretKeys() (keys []string) {
+	for _, tc := range integrationCredentialCases() {
+		keys = append(keys, tc.secretKey)
+	}
+	return keys
+}
+
 // fakeIntegrationAPI adds integrations to fakeCredentialAPI. Like the real API,
 // it stores an inline secret as a credential of its own (minted), writes a new
 // inline secret into the credential in use, and refuses to switch an
@@ -166,8 +177,6 @@ type fakeIntegrationAPI struct {
 	overwritten  []string                    // credentials that an inline secret was written into
 	requests     []map[string]map[string]any // configuration options received
 }
-
-var fakeSecretKeys = []string{"token", "serviceAccount", "clientSecret", "slackToken"}
 
 func (f *fakeIntegrationAPI) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 	body, err := io.ReadAll(r.Body)
@@ -209,7 +218,7 @@ func (f *fakeIntegrationAPI) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 	var ref, secret string
 	for _, options := range input.ConfigurationOptions {
 		ref, _ = options["credentialMrn"].(string)
-		for _, key := range fakeSecretKeys {
+		for _, key := range secretKeys() {
 			if v, _ := options[key].(string); v != "" {
 				secret = v
 			}
@@ -359,19 +368,118 @@ func TestIntegrationCredentialSpecs(t *testing.T) {
 			for _, name := range tc.credential.resources {
 				assert.True(t, known[name], "mondoo_credential_%s does not exist", name)
 			}
-			for _, name := range []string{"credential_mrn", tc.credential.inline()} {
-				attribute, ok := resp.Schema.Attributes[name]
-				require.True(t, ok, name)
-				assert.True(t, attribute.IsOptional(), "%s is optional", name)
+			require.Contains(t, resp.Schema.Attributes, "credential_mrn")
+			for _, option := range tc.credential.inline {
+				attribute, diags := resp.Schema.AttributeAtPath(context.Background(), option.path)
+				require.False(t, diags.HasError(), diags)
+				assert.True(t, attribute.IsOptional(), "%s is optional", option.path)
+				for _, p := range option.secrets {
+					secret, diags := resp.Schema.AttributeAtPath(context.Background(), p)
+					require.False(t, diags.HasError(), diags)
+					assert.True(t, secret.IsSensitive(), "%s is sensitive", p)
+				}
 			}
 			for _, o := range tc.credential.owned {
 				attribute, ok := resp.Schema.Attributes[o.name].(schema.StringAttribute)
 				require.True(t, ok, o.name)
 				assert.True(t, attribute.Optional, "%s is optional", o.name)
 			}
-			secret, diags := resp.Schema.AttributeAtPath(context.Background(), tc.credential.secret)
+		})
+	}
+}
+
+// TestIntegrationCredentialCasesAreComplete makes sure that the tests of this
+// file cover every resource with a credential_mrn.
+func TestIntegrationCredentialCasesAreComplete(t *testing.T) {
+	ctx := context.Background()
+	covered := map[string]bool{}
+	for _, tc := range integrationCredentialCases() {
+		covered["mondoo_integration_"+tc.name] = true
+	}
+	for _, newResource := range New("test")().Resources(ctx) {
+		r := newResource()
+		name, s := &fwresource.MetadataResponse{}, &fwresource.SchemaResponse{}
+		r.Metadata(ctx, fwresource.MetadataRequest{ProviderTypeName: "mondoo"}, name)
+		r.Schema(ctx, fwresource.SchemaRequest{}, s)
+		if _, ok := s.Schema.Attributes["credential_mrn"]; ok {
+			assert.True(t, covered[name.TypeName], "add %s to integrationCredentialCases", name.TypeName)
+		}
+	}
+}
+
+// TestIntegrationCredentialOptions validates an integration with several inline
+// options: two in the same object, one of them without a secret, and one next
+// to it.
+func TestIntegrationCredentialOptions(t *testing.T) {
+	ctx := context.Background()
+	object := path.Root("credentials")
+	c := integrationCredential{
+		resources: []string{"aws"},
+		inline: []inlineCredential{
+			{path: object.AtName("key"), secrets: []path.Path{object.AtName("key").AtName("secret_key")}},
+			{path: object.AtName("role")},
+			{path: path.Root("inline_key"), secrets: []path.Path{path.Root("inline_key")}},
+		},
+	}
+	key := schema.SingleNestedAttribute{Optional: true, Attributes: map[string]schema.Attribute{
+		"secret_key": schema.StringAttribute{Optional: true, Sensitive: true},
+	}}
+	s := schema.Schema{Attributes: map[string]schema.Attribute{
+		"credential_mrn": c.attribute(),
+		"inline_key":     schema.StringAttribute{Optional: true, Sensitive: true},
+		"credentials": schema.SingleNestedAttribute{Optional: true, Attributes: map[string]schema.Attribute{
+			"key": key, "role": schema.StringAttribute{Optional: true},
+		}},
+	}}
+	root := s.Type().TerraformType(ctx).(tftypes.Object)
+	credentialsType := root.AttributeTypes["credentials"].(tftypes.Object)
+	keyType := credentialsType.AttributeTypes["key"]
+	str := func(v any) tftypes.Value { return tftypes.NewValue(tftypes.String, v) }
+	noKey := tftypes.NewValue(keyType, nil)
+	secretKey := tftypes.NewValue(keyType, map[string]tftypes.Value{"secret_key": str("placeholder")})
+	credentials := func(key, role tftypes.Value) tftypes.Value {
+		return tftypes.NewValue(credentialsType, map[string]tftypes.Value{"key": key, "role": role})
+	}
+	none, unknown := tftypes.NewValue(credentialsType, nil), tftypes.NewValue(credentialsType, tftypes.UnknownValue)
+
+	const missing, conflict = "Missing Credential", "Conflicting Credentials"
+	for name, tc := range map[string]struct {
+		ref, inlineKey any
+		credentials    tftypes.Value
+		validate, plan string // expected error
+		secret         string // recommended to be replaced
+	}{
+		"nothing":                     {credentials: none, validate: missing, plan: missing},
+		"empty object":                {credentials: credentials(noKey, str(nil)), validate: missing, plan: missing},
+		"reference":                   {ref: "mrn", credentials: none},
+		"secret":                      {credentials: credentials(secretKey, str(nil)), secret: "credentials.key.secret_key"},
+		"option without a secret":     {credentials: credentials(noKey, str("role"))},
+		"secret next to the object":   {inlineKey: "placeholder", credentials: none, secret: "inline_key"},
+		"two options in the object":   {credentials: credentials(secretKey, str("role")), validate: conflict, plan: conflict, secret: "credentials.key.secret_key"},
+		"two options, not the same":   {inlineKey: "placeholder", credentials: credentials(noKey, str("role")), validate: conflict, plan: conflict, secret: "inline_key"},
+		"reference and no secret":     {ref: "mrn", credentials: credentials(noKey, str("role")), validate: conflict, plan: conflict},
+		"unknown object":              {credentials: unknown},
+		"reference, unknown object":   {ref: "mrn", credentials: unknown, plan: conflict},
+		"unknown reference and a key": {ref: tftypes.UnknownValue, inlineKey: "placeholder", credentials: none, plan: conflict, secret: "inline_key"},
+	} {
+		t.Run(name, func(t *testing.T) {
+			config := tfsdk.Config{Schema: s, Raw: tftypes.NewValue(root, map[string]tftypes.Value{
+				"credential_mrn": str(tc.ref), "inline_key": str(tc.inlineKey), "credentials": tc.credentials,
+			})}
+			for planning, want := range map[bool]string{false: tc.validate, true: tc.plan} {
+				var got []string
+				for _, d := range c.validate(ctx, config, planning) {
+					got = append(got, d.Summary())
+				}
+				assert.Equal(t, want, strings.Join(got, ", "), "planning: %t", planning)
+			}
+			secret, diags := c.changedSecret(ctx, config, nil)
 			require.False(t, diags.HasError(), diags)
-			assert.True(t, secret.IsSensitive())
+			if tc.secret == "" {
+				assert.Nil(t, secret)
+			} else if assert.NotNil(t, secret) {
+				assert.Equal(t, tc.secret, secret.String())
+			}
 		})
 	}
 }
@@ -599,7 +707,7 @@ func TestIntegrationCredentialValidation(t *testing.T) {
 				steps["inline secret without "+o.name] = resource.TestStep{Config: tc.integration(secret), ExpectError: regexp.MustCompile("`" + o.name + "` is required")}
 			}
 		}
-		if tc.credential.inline() == "credentials" {
+		if tc.credential.inline[0].path.Equal(path.Root("credentials")) {
 			steps["both, unknown object"] = resource.TestStep{
 				Config:      fmt.Sprintf("resource \"terraform_data\" \"test\" {\ninput = { token = %q }\n}\n", tc.secret) + tc.integration(knownRef, "credentials = terraform_data.test.output"),
 				ExpectError: regexp.MustCompile(either),

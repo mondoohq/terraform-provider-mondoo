@@ -6,6 +6,7 @@ package provider
 import (
 	"context"
 	"fmt"
+	"slices"
 	"strings"
 
 	"github.com/hashicorp/terraform-plugin-framework/attr"
@@ -17,21 +18,50 @@ import (
 )
 
 // integrationCredential describes how an integration resource authenticates:
-// with a stored credential (credential_mrn), or with an inline secret.
+// with a stored credential (credential_mrn), or inline, with what its own
+// configuration has.
 //
 // The API stores most inline secrets as a credential of their own. It can point
 // such an integration at another credential, but not one that keeps its secret
 // itself. An inline secret sent to an integration that uses a stored credential
 // is written into that credential.
+//
+// To let another integration use stored credentials, describe it here, call
+// attribute, description and modifyPlan from the resource, return the
+// integrationCredential from its ConfigValidators, and add it to
+// integrationCredentialCases, which every test of this file runs through.
 type integrationCredential struct {
 	// resources are the accepted credentials, as mondoo_credential_<name>.
 	resources []string
-	// secret is the inline secret.
-	secret path.Path
+	// inline are the ways to authenticate without a stored credential. A
+	// configuration has to set one of them.
+	inline []inlineCredential
 	// owned are the attributes that a stored credential has its own value for.
 	owned []credentialOwnedAttribute
 	// replaceNote says what else is lost when the integration is replaced.
 	replaceNote string
+}
+
+// inlineCredential is an attribute, or an object with several of them.
+type inlineCredential struct {
+	path path.Path
+	// secrets are the values that a stored credential can replace. An option
+	// that needs no secret, such as workload identity federation, has none.
+	secrets []path.Path
+}
+
+// inlineSecret is an attribute that is itself the secret.
+func inlineSecret(secret path.Path) []inlineCredential {
+	return []inlineCredential{{path: secret, secrets: []path.Path{secret}}}
+}
+
+// inlineObject is an object that holds the secrets.
+func inlineObject(object path.Path, secrets ...string) []inlineCredential {
+	option := inlineCredential{path: object}
+	for _, name := range secrets {
+		option.secrets = append(option.secrets, object.AtName(name))
+	}
+	return []inlineCredential{option}
 }
 
 type credentialOwnedAttribute struct {
@@ -46,16 +76,16 @@ type credentialOwnedAttribute struct {
 var (
 	integrationOktaCredential = integrationCredential{
 		resources: []string{"okta_api_token"},
-		secret:    path.Root("token"),
+		inline:    inlineSecret(path.Root("token")),
 		owned:     []credentialOwnedAttribute{{name: "organization", tolerated: true}},
 	}
 	integrationGoogleWorkspaceCredential = integrationCredential{
 		resources: []string{"gcp_service_account"},
-		secret:    path.Root("service_account"),
+		inline:    inlineSecret(path.Root("service_account")),
 	}
 	integrationAzureDevopsCredential = integrationCredential{
 		resources: []string{"entra_client_secret", "entra_certificate"},
-		secret:    path.Root("client_secret"),
+		inline:    inlineSecret(path.Root("client_secret")),
 		owned: []credentialOwnedAttribute{
 			{name: "tenant_id", required: true, tolerated: true},
 			{name: "service_principal_id", required: true, tolerated: true},
@@ -64,30 +94,36 @@ var (
 	}
 	integrationSlackCredential = integrationCredential{
 		resources: []string{"slack"},
-		secret:    path.Root("slack_token"),
+		inline:    inlineSecret(path.Root("slack_token")),
 	}
 	integrationShodanCredential = integrationCredential{
 		resources: []string{"shodan_api_key"},
-		secret:    path.Root("credentials").AtName("token"),
+		inline:    inlineObject(path.Root("credentials"), "token"),
 	}
 	integrationGithubCredential = integrationCredential{
 		resources: []string{"github_pat"},
-		secret:    path.Root("credentials").AtName("token"),
+		inline:    inlineObject(path.Root("credentials"), "token"),
 	}
 	integrationGitlabCredential = integrationCredential{
 		resources: []string{"gitlab_token"},
-		secret:    path.Root("credentials").AtName("token"),
+		inline:    inlineObject(path.Root("credentials"), "token"),
 		owned:     []credentialOwnedAttribute{{name: "base_url"}},
 	}
 )
 
 var _ resource.ConfigValidator = integrationCredential{}
 
-// inline is the attribute that holds the inline secret: the secret itself or
-// the object around it.
-func (c integrationCredential) inline() string {
-	name, _, _ := strings.Cut(c.secret.String(), ".")
-	return name
+// inlineNames lists the attributes to set for an inline credential, for a
+// sentence.
+func (c integrationCredential) inlineNames() string {
+	var names []string
+	for _, option := range c.inline {
+		root, _, _ := strings.Cut(option.path.String(), ".")
+		if name := "`" + root + "`"; !slices.Contains(names, name) {
+			names = append(names, name)
+		}
+	}
+	return strings.Join(names, " or ")
 }
 
 // resourceNames lists the accepted credential resources for a sentence.
@@ -102,8 +138,8 @@ func (c integrationCredential) resourceNames() string {
 // attribute is the credential_mrn attribute of the integration.
 func (c integrationCredential) attribute() schema.StringAttribute {
 	description := fmt.Sprintf("MRN of the stored credential to authenticate with: the `mrn` of a %s. "+
-		"It has to belong to the same organization or space as the integration. Set either this or `%s`.",
-		c.resourceNames(), c.inline())
+		"It has to belong to the same organization or space as the integration. Set either this or %s.",
+		c.resourceNames(), c.inlineNames())
 	if len(c.owned) > 0 {
 		names := make([]string, len(c.owned))
 		for i, o := range c.owned {
@@ -119,12 +155,12 @@ func (c integrationCredential) attribute() schema.StringAttribute {
 
 // description is what the integration adds to its own description.
 func (c integrationCredential) description() string {
-	return fmt.Sprintf("\n\nWe recommend a stored credential (`credential_mrn`) over an inline secret (`%[1]s`): "+
+	return fmt.Sprintf("\n\nWe recommend a stored credential (`credential_mrn`) over an inline secret (%[1]s): "+
 		"several integrations can share it, and you can change it in one place.\n\n"+
-		"Moving an existing integration from `%[1]s` to `credential_mrn` updates it in place if Mondoo already keeps the inline secret "+
+		"Moving an existing integration from %[1]s to `credential_mrn` updates it in place if Mondoo already keeps the inline secret "+
 		"as a stored credential, which is the case for newer integrations. Otherwise it replaces the integration. The plan shows which. "+
 		"After an update in place, the credential that Mondoo made from the inline secret is still there, but unused. "+
-		"To go back from `credential_mrn` to `%[1]s`, you have to recreate the integration, for example with `terraform taint`.", c.inline())
+		"To go back from `credential_mrn` to %[1]s, you have to recreate the integration, for example with `terraform taint`.", c.inlineNames())
 }
 
 func (c integrationCredential) Description(ctx context.Context) string {
@@ -132,7 +168,7 @@ func (c integrationCredential) Description(ctx context.Context) string {
 }
 
 func (c integrationCredential) MarkdownDescription(_ context.Context) string {
-	return fmt.Sprintf("Set either `credential_mrn` or `%s`.", c.inline())
+	return fmt.Sprintf("Set either `credential_mrn` or %s.", c.inlineNames())
 }
 
 func (c integrationCredential) ValidateResource(ctx context.Context, req resource.ValidateConfigRequest, resp *resource.ValidateConfigResponse) {
@@ -141,8 +177,11 @@ func (c integrationCredential) ValidateResource(ctx context.Context, req resourc
 
 // credentialIsSet reports whether the API sees a value: it takes an empty
 // string as none.
-func credentialIsSet(v types.String) bool {
-	return v.IsUnknown() || v.ValueString() != ""
+func credentialIsSet(v attr.Value) bool {
+	if s, ok := v.(types.String); ok && !s.IsUnknown() {
+		return s.ValueString() != ""
+	}
+	return !v.IsNull()
 }
 
 // validate refuses what the API refuses, and values that it would ignore.
@@ -151,55 +190,89 @@ func credentialIsSet(v types.String) bool {
 // skipped. In the plan it counts as set: that is a value from a resource that
 // the same apply creates, and the apply would fail halfway.
 func (c integrationCredential) validate(ctx context.Context, config attributeGetter, planning bool) (diags diag.Diagnostics) {
-	var ref, secret types.String
-	var inline attr.Value
-	diags.Append(config.GetAttribute(ctx, path.Root("credential_mrn"), &ref)...)
-	diags.Append(config.GetAttribute(ctx, c.secret, &secret)...)
-	diags.Append(config.GetAttribute(ctx, path.Root(c.inline()), &inline)...)
+	// The framework reads an attribute of an unknown object as null.
+	value := func(p path.Path) (v attr.Value) {
+		diags.Append(config.GetAttribute(ctx, path.Empty().AtName(p.Steps()[0].String()), &v)...)
+		if !diags.HasError() && !v.IsUnknown() {
+			diags.Append(config.GetAttribute(ctx, p, &v)...)
+		}
+		return v
+	}
+	ref := value(path.Root("credential_mrn"))
+	options := make([]attr.Value, len(c.inline))
+	for i, option := range c.inline {
+		options[i] = value(option.path)
+	}
+	owned := make([]attr.Value, len(c.owned))
+	for i, o := range c.owned {
+		owned[i] = value(path.Root(o.name))
+	}
 	if diags.HasError() {
 		return diags
 	}
+	counts := func(v attr.Value) bool {
+		return credentialIsSet(v) && (planning || !v.IsUnknown())
+	}
 
-	if ref.IsNull() && inline.IsNull() {
-		diags.AddError("Missing Credential", fmt.Sprintf("Set `credential_mrn` to the `mrn` of a %s, or set `%s`.", c.resourceNames(), c.inline()))
+	if ref.IsNull() && !slices.ContainsFunc(options, func(v attr.Value) bool { return !v.IsNull() }) {
+		diags.AddError("Missing Credential", fmt.Sprintf("Set `credential_mrn` to the `mrn` of a %s, or set %s.", c.resourceNames(), c.inlineNames()))
 		return diags
 	}
+
+	var known []path.Path
+	for i, option := range c.inline {
+		if counts(ref) && counts(options[i]) {
+			diags.AddAttributeError(option.path, "Conflicting Credentials", fmt.Sprintf("Set either `credential_mrn` or %s, not both.", c.inlineNames()))
+			break
+		}
+		if credentialIsSet(options[i]) && !options[i].IsUnknown() {
+			known = append(known, option.path)
+		}
+	}
+	if !counts(ref) && len(known) > 1 {
+		diags.AddAttributeError(known[1], "Conflicting Credentials", fmt.Sprintf("Set either `%s` or `%s`, not both.", known[0], known[1]))
+	}
+
 	if !planning && ref.IsUnknown() {
 		return diags
 	}
-
-	if !credentialIsSet(ref) {
-		for _, o := range c.owned {
-			var value types.String
-			diags.Append(config.GetAttribute(ctx, path.Root(o.name), &value)...)
-			if o.required && value.IsNull() {
-				diags.AddAttributeError(path.Root(o.name), "Missing Attribute", fmt.Sprintf("`%s` is required together with `%s`.", o.name, c.inline()))
+	for i, o := range c.owned {
+		attribute := path.Root(o.name)
+		if !credentialIsSet(ref) {
+			if o.required && owned[i].IsNull() {
+				diags.AddAttributeError(attribute, "Missing Attribute", fmt.Sprintf("`%s` is required together with %s.", o.name, c.inlineNames()))
 			}
+			continue
 		}
-		return diags
-	}
-
-	counts := func(v types.String) bool {
-		return credentialIsSet(v) && (planning || !v.IsUnknown())
-	}
-	if counts(secret) || (planning && inline.IsUnknown()) {
-		diags.AddAttributeError(c.secret, "Conflicting Credentials",
-			fmt.Sprintf("Set either `credential_mrn` or `%s`, not both.", c.inline()))
-	}
-	for _, o := range c.owned {
-		var value types.String
-		diags.Append(config.GetAttribute(ctx, path.Root(o.name), &value)...)
-		if !counts(value) {
+		if !counts(owned[i]) {
 			continue
 		}
 		detail := fmt.Sprintf("The credential in `credential_mrn` has its own value for `%[1]s`, and the integration uses that one. Remove `%[1]s`.", o.name)
 		if !o.tolerated {
-			diags.AddAttributeError(path.Root(o.name), "Conflicting Attribute", detail)
+			diags.AddAttributeError(attribute, "Conflicting Attribute", detail)
 		} else if planning {
-			diags.AddAttributeWarning(path.Root(o.name), "Attribute Has No Effect", detail)
+			diags.AddAttributeWarning(attribute, "Attribute Has No Effect", detail)
 		}
 	}
 	return diags
+}
+
+// changedSecret returns the first inline secret that is set in the plan and
+// differs from the state. Without a state, that is any secret.
+func (c integrationCredential) changedSecret(ctx context.Context, plan attributeGetter, state attributeGetter) (changed *path.Path, diags diag.Diagnostics) {
+	for _, option := range c.inline {
+		for _, secret := range option.secrets {
+			var planned, prior types.String
+			diags.Append(plan.GetAttribute(ctx, secret, &planned)...)
+			if state != nil {
+				diags.Append(state.GetAttribute(ctx, secret, &prior)...)
+			}
+			if changed == nil && credentialIsSet(planned) && !planned.Equal(prior) {
+				changed = &secret
+			}
+		}
+	}
+	return changed, diags
 }
 
 // modifyPlan plans what the API can do when the integration changes between an
@@ -210,26 +283,23 @@ func (c integrationCredential) modifyPlan(ctx context.Context, client *ExtendedG
 	}
 	resp.Diagnostics.Append(c.validate(ctx, req.Config, true)...)
 
-	var ref, secret types.String
-	resp.Diagnostics.Append(req.Plan.GetAttribute(ctx, path.Root("credential_mrn"), &ref)...)
-	resp.Diagnostics.Append(req.Plan.GetAttribute(ctx, c.secret, &secret)...)
-	if resp.Diagnostics.HasError() {
-		return
-	}
-
 	if req.State.Raw.IsNull() {
-		if credentialIsSet(secret) {
-			resp.Diagnostics.AddAttributeWarning(c.secret, "Stored Credential Recommended",
+		secret, diags := c.changedSecret(ctx, req.Plan, nil)
+		resp.Diagnostics.Append(diags...)
+		if secret != nil {
+			resp.Diagnostics.AddAttributeWarning(*secret, "Stored Credential Recommended",
 				fmt.Sprintf("Instead of `%s`, you can create a %s and set `credential_mrn` to its `mrn`. "+
-					"Several integrations can share a stored credential, and you can change it in one place.", c.inline(), c.resourceNames()))
+					"Several integrations can share a stored credential, and you can change it in one place.", secret, c.resourceNames()))
 		}
 		return
 	}
 
-	var mrn, oldRef, oldSecret types.String
-	resp.Diagnostics.Append(req.State.GetAttribute(ctx, path.Root("mrn"), &mrn)...)
+	var ref, oldRef, mrn types.String
+	resp.Diagnostics.Append(req.Plan.GetAttribute(ctx, path.Root("credential_mrn"), &ref)...)
 	resp.Diagnostics.Append(req.State.GetAttribute(ctx, path.Root("credential_mrn"), &oldRef)...)
-	resp.Diagnostics.Append(req.State.GetAttribute(ctx, c.secret, &oldSecret)...)
+	resp.Diagnostics.Append(req.State.GetAttribute(ctx, path.Root("mrn"), &mrn)...)
+	secret, diags := c.changedSecret(ctx, req.Plan, req.State)
+	resp.Diagnostics.Append(diags...)
 	if resp.Diagnostics.HasError() {
 		return
 	}
@@ -237,8 +307,8 @@ func (c integrationCredential) modifyPlan(ctx context.Context, client *ExtendedG
 	switch {
 	case credentialIsSet(oldRef) && !credentialIsSet(ref):
 		resp.Diagnostics.AddAttributeError(path.Root("credential_mrn"), "Can't Go Back to an Inline Secret",
-			c.withReplaceNote(fmt.Sprintf("The integration uses the stored credential %s. Without `credential_mrn`, Mondoo would write `%s` into that credential. "+
-				"Set `credential_mrn` again, or recreate the integration: run `terraform taint` for it, and then apply.", oldRef.ValueString(), c.inline())))
+			c.withReplaceNote(fmt.Sprintf("The integration uses the stored credential %s. Without `credential_mrn`, Mondoo would write %s into that credential. "+
+				"Set `credential_mrn` again, or recreate the integration: run `terraform taint` for it, and then apply.", oldRef.ValueString(), c.inlineNames())))
 
 	case !credentialIsSet(oldRef) && credentialIsSet(ref):
 		inUse, err := credentialInUse(ctx, client, mrn.ValueString())
@@ -256,13 +326,13 @@ func (c integrationCredential) modifyPlan(ctx context.Context, client *ExtendedG
 					"Terraform deletes it and creates a new one."))
 		}
 
-	case !credentialIsSet(ref) && credentialIsSet(secret) && !secret.Equal(oldSecret):
+	case !credentialIsSet(ref) && secret != nil:
 		// This is only a hint, so a failed lookup doesn't matter.
 		if inUse, err := credentialInUse(ctx, client, mrn.ValueString()); err == nil && inUse != "" {
-			resp.Diagnostics.AddAttributeWarning(c.secret, "Stored Credential Recommended",
+			resp.Diagnostics.AddAttributeWarning(*secret, "Stored Credential Recommended",
 				fmt.Sprintf("The integration uses the stored credential %s, and this change writes `%s` into it. "+
 					"If that credential is managed elsewhere, for example by a %s, set `credential_mrn` instead. "+
-					"Mondoo can switch this integration to `credential_mrn` in place.", inUse, c.inline(), c.resourceNames()))
+					"Mondoo can switch this integration to `credential_mrn` in place.", inUse, secret, c.resourceNames()))
 		}
 	}
 }
