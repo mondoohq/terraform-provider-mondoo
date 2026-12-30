@@ -5,6 +5,7 @@ subcategory: ""
 description: |-
   GitHub personal access token, stored in Mondoo. Integrations that accept a credential_mrn authenticate with the credential through its mrn. The credential has to belong to the same organization or space as the integration. Mondoo checks the credential with its vendor when you create it or change its values, and refuses it if the vendor does.
   A credential that an integration uses can't be deleted. Changing org_id or space_id replaces the credential, so that isn't possible either while an integration uses it.
+  To swap a credential for another one, point the integration at the new credential and remove the old one in a second apply. Doing both in one apply fails, unless create_before_destroy was already applied in the lifecycle block of the old credential.
 ---
 
 # mondoo_credential_github_pat (Resource)
@@ -12,6 +13,8 @@ description: |-
 GitHub personal access token, stored in Mondoo. Integrations that accept a `credential_mrn` authenticate with the credential through its `mrn`. The credential has to belong to the same organization or space as the integration. Mondoo checks the credential with its vendor when you create it or change its values, and refuses it if the vendor does.
 
 A credential that an integration uses can't be deleted. Changing `org_id` or `space_id` replaces the credential, so that isn't possible either while an integration uses it.
+
+To swap a credential for another one, point the integration at the new credential and remove the old one in a second apply. Doing both in one apply fails, unless `create_before_destroy` was already applied in the `lifecycle` block of the old credential.
 
 ## Example Usage
 
