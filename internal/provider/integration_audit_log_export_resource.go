@@ -79,6 +79,17 @@ func (m integrationAuditLogExportResourceModel) GetConfigurationOptions() mondoo
 	}
 }
 
+// clearUnknown sets what the plan left open: the API doesn't compute the WIF
+// attributes, so they are null unless they are configured.
+func (m *integrationAuditLogExportResourceModel) clearUnknown() {
+	if m.WifAudience.IsUnknown() {
+		m.WifAudience = types.StringNull()
+	}
+	if m.WifSAEmail.IsUnknown() {
+		m.WifSAEmail = types.StringNull()
+	}
+}
+
 func (r *integrationAuditLogExportResource) Metadata(ctx context.Context, req resource.MetadataRequest, resp *resource.MetadataResponse) {
 	resp.TypeName = req.ProviderTypeName + "_integration_audit_log_export"
 }
@@ -187,6 +198,7 @@ func (r *integrationAuditLogExportResource) Create(ctx context.Context, req reso
 	if resp.Diagnostics.HasError() {
 		return
 	}
+	data.clearUnknown()
 
 	scopeMrn := data.ScopeMrn.ValueString()
 	if scopeMrn == "" {
@@ -261,6 +273,7 @@ func (r *integrationAuditLogExportResource) Update(ctx context.Context, req reso
 	if resp.Diagnostics.HasError() {
 		return
 	}
+	data.clearUnknown()
 
 	_, err := r.client.UpdateIntegration(ctx,
 		data.Mrn.ValueString(),
@@ -307,7 +320,6 @@ func (r *integrationAuditLogExportResource) ImportState(ctx context.Context, req
 	model := integrationAuditLogExportResourceModel{
 		Mrn:               types.StringValue(integration.Mrn),
 		Name:              types.StringValue(integration.Name),
-		ScopeMrn:          types.StringValue(scopeMrn),
 		Bucket:            types.StringValue(opts.Bucket),
 		IncludeHistorical: types.BoolValue(opts.IncludeHistorical),
 		WifAudience:       types.StringPointerValue(opts.WifAudience),
@@ -316,6 +328,8 @@ func (r *integrationAuditLogExportResource) ImportState(ctx context.Context, req
 
 	if orgID, ok := strings.CutPrefix(scopeMrn, orgPrefix); ok {
 		model.OrgID = types.StringValue(orgID)
+	} else {
+		model.ScopeMrn = types.StringValue(scopeMrn)
 	}
 
 	resp.Diagnostics.Append(resp.State.Set(ctx, &model)...)
