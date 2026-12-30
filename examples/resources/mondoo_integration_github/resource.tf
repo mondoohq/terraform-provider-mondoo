@@ -32,7 +32,8 @@ resource "mondoo_integration_github" "gh_integration" {
   enable_secret_scan = true
   enable_vuln_scan   = true
 
-  # To rotate credentials or explicitly refresh an unreadable token, uncomment on the next apply:
+  # A new token is applied in place. Changing force_replace instead creates a
+  # new integration, where scans that are not set here are off.
   # force_replace = true
 
   credentials = {

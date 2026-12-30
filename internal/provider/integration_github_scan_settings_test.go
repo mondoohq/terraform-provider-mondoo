@@ -6,6 +6,7 @@ package provider
 import (
 	"context"
 	"encoding/json"
+	"fmt"
 	"io"
 	"maps"
 	"net/http"
@@ -38,6 +39,7 @@ var githubScanAttributes = []string{"enable_code_scan", "enable_secret_scan", "e
 type fakeGithubAPI struct {
 	code, secret, vuln bool
 	deleted            bool
+	failReads          bool
 	mutations          []map[string]any // the configurationOptions of each create and update
 }
 
@@ -72,6 +74,10 @@ func (f *fakeGithubAPI) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 	case strings.Contains(req.Query, "triggerAction"):
 		data = map[string]any{"triggerAction": map[string]any{"mrn": testGithubSpaceMrn}}
 	case strings.Contains(req.Query, "clientIntegration"):
+		if f.failReads {
+			_ = json.NewEncoder(w).Encode(map[string]any{"errors": []any{map[string]any{"message": "rpc error: code = Unavailable desc = try again"}}})
+			return
+		}
 		if f.deleted {
 			_ = json.NewEncoder(w).Encode(map[string]any{"errors": []any{map[string]any{"message": "rpc error: code = NotFound desc = not found"}}})
 			return
@@ -180,9 +186,18 @@ func (h *githubHarness) config(name string, scans map[string]bool) tftypes.Value
 	return tftypes.NewValue(h.typ, attrs)
 }
 
-// plan proposes a new state the way Terraform does: the configuration, with
-// computed attributes it leaves out taken from the prior state.
+// plan is planChange for a change that must not replace the integration.
 func (h *githubHarness) plan(prior, config tftypes.Value) tftypes.Value {
+	h.t.Helper()
+	planned, replace := h.planChange(prior, config)
+	require.Empty(h.t, replace, "unexpected replacement")
+	return planned
+}
+
+// planChange proposes a new state the way Terraform does: the configuration,
+// with computed attributes it leaves out taken from the prior state. It also
+// returns the attributes that require a replacement.
+func (h *githubHarness) planChange(prior, config tftypes.Value) (tftypes.Value, []*tftypes.AttributePath) {
 	h.t.Helper()
 	proposed := config
 	if !prior.IsNull() {
@@ -202,7 +217,46 @@ func (h *githubHarness) plan(prior, config tftypes.Value) tftypes.Value {
 	})
 	require.NoError(h.t, err)
 	requireNoDiagnostics(h.t, resp.Diagnostics)
-	return h.value(resp.PlannedState)
+	return h.value(resp.PlannedState), resp.RequiresReplace
+}
+
+// changed names the attributes that differ between two values.
+func (h *githubHarness) changed(a, b tftypes.Value) []string {
+	h.t.Helper()
+	var out []string
+	other := h.attributes(b)
+	for n, v := range h.attributes(a) {
+		if !v.Equal(other[n]) {
+			out = append(out, n)
+		}
+	}
+	return out
+}
+
+// with returns config with one attribute replaced.
+func (h *githubHarness) with(config tftypes.Value, name string, value any) tftypes.Value {
+	attrs := h.attributes(config)
+	attrs[name] = tftypes.NewValue(h.typ.AttributeTypes[name], value)
+	return tftypes.NewValue(h.typ, attrs)
+}
+
+func (h *githubHarness) importState() tftypes.Value {
+	h.t.Helper()
+	resp, err := h.server.ImportResourceState(h.t.Context(), &tfprotov6.ImportResourceStateRequest{
+		TypeName: testGithubResourceType,
+		ID:       testGithubSpaceMrn,
+	})
+	require.NoError(h.t, err)
+	requireNoDiagnostics(h.t, resp.Diagnostics)
+	require.Len(h.t, resp.ImportedResources, 1)
+	return h.value(resp.ImportedResources[0].State)
+}
+
+func requireError(t *testing.T, diags []*tfprotov6.Diagnostic, detail string) {
+	t.Helper()
+	require.Len(t, diags, 1)
+	assert.Equal(t, tfprotov6.DiagnosticSeverityError, diags[0].Severity)
+	assert.Contains(t, diags[0].Detail, detail)
 }
 
 // apply plans and applies, failing where Terraform would report an
@@ -362,14 +416,121 @@ func TestGithubScanSettingsLegacyState(t *testing.T) {
 
 func TestGithubScanSettingsImport(t *testing.T) {
 	h := newGithubHarness(t, &fakeGithubAPI{code: true, vuln: true})
-	resp, err := h.server.ImportResourceState(t.Context(), &tfprotov6.ImportResourceStateRequest{
-		TypeName: testGithubResourceType,
-		ID:       testGithubSpaceMrn,
+	state := h.importState()
+	assert.Equal(t, []any{true, false, true}, h.scans(state))
+
+	state = h.read(state)
+	config := h.config("gh", nil)
+	planned := h.plan(state, config)
+	// An import cannot read the token, and fills optional settings the minimal
+	// configuration leaves out. Those update in place; nothing else changes.
+	assert.ElementsMatch(t,
+		[]string{"credentials", "discovery", "repository", "repository_allow_list", "repository_deny_list"},
+		h.changed(state, planned))
+
+	h.apply(state, config)
+	assert.Equal(t, []any{true, false, true}, h.sent())
+}
+
+func TestGithubForceReplace(t *testing.T) {
+	h := newGithubHarness(t, &fakeGithubAPI{})
+	state := h.apply(h.none(), h.config("gh", nil))
+
+	t.Run("state without it is filled by a refresh", func(t *testing.T) {
+		old := h.with(state, "force_replace", nil)
+		assert.True(t, h.read(old).Equal(state))
 	})
-	require.NoError(t, err)
-	requireNoDiagnostics(t, resp.Diagnostics)
-	require.Len(t, resp.ImportedResources, 1)
-	assert.Equal(t, []any{true, false, true}, h.scans(h.value(resp.ImportedResources[0].State)))
+
+	t.Run("setting it replaces", func(t *testing.T) {
+		_, replace := h.planChange(state, h.with(h.config("gh", nil), "force_replace", true))
+		assert.NotEmpty(t, replace)
+	})
+
+	t.Run("a new token does not replace", func(t *testing.T) {
+		config := h.config("gh", nil)
+		token := "gh" + "p_" + strings.Repeat("B", 36)
+		credentials := h.typ.AttributeTypes["credentials"].(tftypes.Object)
+		config = h.with(config, "credentials", map[string]tftypes.Value{
+			"token": tftypes.NewValue(credentials.AttributeTypes["token"], token),
+		})
+		h.apply(state, config)
+		assert.Equal(t, token, h.api.mutations[len(h.api.mutations)-1]["token"])
+	})
+}
+
+func TestGithubScanSettingsRemovedFromConfig(t *testing.T) {
+	for _, value := range []bool{true, false} {
+		t.Run(fmt.Sprint(value), func(t *testing.T) {
+			h := newGithubHarness(t, &fakeGithubAPI{})
+			state := h.apply(h.none(), h.config("gh", map[string]bool{"enable_secret_scan": value}))
+
+			state = h.read(state)
+			assert.True(t, h.plan(state, h.config("gh", nil)).Equal(state), "no diff")
+
+			state = h.apply(state, h.config("renamed", nil))
+			assert.Equal(t, []any{false, value, false}, h.sent())
+			assert.Equal(t, []any{false, value, false}, h.scans(state))
+		})
+	}
+}
+
+func TestGithubScanSettingsUnknownAtPlan(t *testing.T) {
+	unknown := func(h *githubHarness, config tftypes.Value) tftypes.Value {
+		return h.with(config, "enable_code_scan", tftypes.UnknownValue)
+	}
+	assertUnknown := func(h *githubHarness, planned tftypes.Value) {
+		assert.False(t, h.attributes(planned)["enable_code_scan"].IsKnown())
+	}
+
+	h := newGithubHarness(t, &fakeGithubAPI{})
+	assertUnknown(h, h.plan(h.none(), unknown(h, h.config("gh", nil))))
+	state := h.apply(h.none(), h.config("gh", map[string]bool{"enable_code_scan": true}))
+
+	h.api.vuln = true
+	state = h.read(state)
+	assertUnknown(h, h.plan(state, unknown(h, h.config("gh", nil))))
+	assert.Len(t, h.api.mutations, 1, "planning sends nothing")
+
+	state = h.apply(state, h.config("gh", map[string]bool{"enable_code_scan": false}))
+	assert.Equal(t, []any{false, false, true}, h.sent())
+	assert.Equal(t, []any{false, false, true}, h.scans(state))
+}
+
+func TestGithubScanSettingsReadFailures(t *testing.T) {
+	setup := func(t *testing.T) (*githubHarness, tftypes.Value) {
+		h := newGithubHarness(t, &fakeGithubAPI{})
+		state := h.apply(h.none(), h.config("gh", nil))
+		h.api.failReads = true
+		return h, state
+	}
+
+	t.Run("an update is not sent", func(t *testing.T) {
+		h, state := setup(t)
+		config := h.config("renamed", nil)
+		planned := h.plan(state, config)
+		resp, err := h.server.ApplyResourceChange(t.Context(), &tfprotov6.ApplyResourceChangeRequest{
+			TypeName:     testGithubResourceType,
+			PriorState:   protocolValue(t, h.typ, state),
+			PlannedState: protocolValue(t, h.typ, planned),
+			Config:       protocolValue(t, h.typ, config),
+		})
+		require.NoError(t, err)
+		requireError(t, resp.Diagnostics, "before updating it")
+		assert.Len(t, h.api.mutations, 1, "only the create")
+		assert.True(t, h.value(resp.NewState).Equal(state))
+	})
+
+	t.Run("a refresh keeps the state", func(t *testing.T) {
+		h, state := setup(t)
+		resp, err := h.server.ReadResource(t.Context(), &tfprotov6.ReadResourceRequest{
+			TypeName:     testGithubResourceType,
+			CurrentState: protocolValue(t, h.typ, state),
+		})
+		require.NoError(t, err)
+		requireError(t, resp.Diagnostics, "Unavailable")
+		require.NotNil(t, resp.NewState)
+		assert.True(t, h.value(resp.NewState).Equal(state))
+	})
 }
 
 func TestGithubReadRemovesDeletedIntegration(t *testing.T) {

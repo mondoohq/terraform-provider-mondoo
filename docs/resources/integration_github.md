@@ -47,7 +47,8 @@ resource "mondoo_integration_github" "gh_integration" {
   enable_secret_scan = true
   enable_vuln_scan   = true
 
-  # To rotate credentials or explicitly refresh an unreadable token, uncomment on the next apply:
+  # A new token is applied in place. Changing force_replace instead creates a
+  # new integration, where scans that are not set here are off.
   # force_replace = true
 
   credentials = {
@@ -68,10 +69,10 @@ resource "mondoo_integration_github" "gh_integration" {
 ### Optional
 
 - `discovery` (Attributes) (see [below for nested schema](#nestedatt--discovery))
-- `enable_code_scan` (Boolean) Scan the repository source for code issues (SAST). If unset, a new integration has this scan turned off, and updates keep the integration's current setting.
-- `enable_secret_scan` (Boolean) Detect secrets in the repositories. If unset, a new integration has this scan turned off, and updates keep the integration's current setting.
-- `enable_vuln_scan` (Boolean) Scan the repositories' dependencies for vulnerabilities (SCA). If unset, a new integration has this scan turned off, and updates keep the integration's current setting.
-- `force_replace` (Boolean) Set to true to force replacement on next apply, useful to refresh credentials when the current value cannot be read.
+- `enable_code_scan` (Boolean) Scan the repository source for code issues (SAST). If unset, a new integration, including one made by `force_replace`, has this scan turned off, and updates keep the integration's current setting.
+- `enable_secret_scan` (Boolean) Detect secrets in the repositories. If unset, a new integration, including one made by `force_replace`, has this scan turned off, and updates keep the integration's current setting.
+- `enable_vuln_scan` (Boolean) Scan the repositories' dependencies for vulnerabilities (SCA). If unset, a new integration, including one made by `force_replace`, has this scan turned off, and updates keep the integration's current setting.
+- `force_replace` (Boolean) Set to true to force replacement on next apply. Any change to this value, including back to `false`, creates a new integration, where scans enabled outside Terraform are off unless set here. Rotating the token does not need it: a new token is applied in place.
 - `org_id` (String) Mondoo organization identifier. Set this to create the integration in the organization. Conflicts with `space_id`.
 - `repository` (String) GitHub repository.
 - `repository_allow_list` (List of String) List of GitHub repositories to scan.

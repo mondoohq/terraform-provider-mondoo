@@ -44,7 +44,7 @@ type integrationGithubResourceModel struct {
 	Mrn  types.String `tfsdk:"mrn"`
 	Name types.String `tfsdk:"name"`
 
-	// force replacement on next apply to refresh credentials
+	// any change to this value replaces the integration
 	ForceReplace types.Bool `tfsdk:"force_replace"`
 
 	Owner      types.String `tfsdk:"owner"`
@@ -161,8 +161,8 @@ func (r *integrationGithubResource) Schema(ctx context.Context, req resource.Sch
 	// value in state is filled in instead of being planned as staying null.
 	scanAttribute := func(desc string) schema.BoolAttribute {
 		return schema.BoolAttribute{
-			MarkdownDescription: desc + " If unset, a new integration has this scan turned off, " +
-				"and updates keep the integration's current setting.",
+			MarkdownDescription: desc + " If unset, a new integration, including one made by `force_replace`, " +
+				"has this scan turned off, and updates keep the integration's current setting.",
 			Optional:      true,
 			Computed:      true,
 			PlanModifiers: []planmodifier.Bool{boolplanmodifier.UseNonNullStateForUnknown()},
@@ -188,10 +188,12 @@ func (r *integrationGithubResource) Schema(ctx context.Context, req resource.Sch
 				},
 			},
 			"force_replace": schema.BoolAttribute{
-				MarkdownDescription: "Set to true to force replacement on next apply, useful to refresh credentials when the current value cannot be read.",
-				Optional:            true,
-				Computed:            true,
-				Default:             booldefault.StaticBool(false),
+				MarkdownDescription: "Set to true to force replacement on next apply. Any change to this value, including back to `false`, " +
+					"creates a new integration, where scans enabled outside Terraform are off unless set here. " +
+					"Rotating the token does not need it: a new token is applied in place.",
+				Optional: true,
+				Computed: true,
+				Default:  booldefault.StaticBool(false),
 				PlanModifiers: []planmodifier.Bool{
 					boolplanmodifier.RequiresReplace(),
 				},
@@ -366,6 +368,12 @@ func (r *integrationGithubResource) Read(ctx context.Context, req resource.ReadR
 	}
 	data.setScanSettings(settings)
 
+	// State from an import, or older than the attribute, has no force_replace.
+	// The plan defaults it to false, and null to false would replace.
+	if data.ForceReplace.IsNull() {
+		data.ForceReplace = types.BoolValue(false)
+	}
+
 	// Save updated data into Terraform state
 	resp.Diagnostics.Append(resp.State.Set(ctx, &data)...)
 }
@@ -463,6 +471,7 @@ func (r *integrationGithubResource) ImportState(ctx context.Context, req resourc
 
 	model := integrationGithubResourceModel{
 		Mrn:                 types.StringValue(integration.Mrn),
+		ForceReplace:        types.BoolValue(false),
 		Name:                types.StringValue(integration.Name),
 		Owner:               types.StringValue(integration.ConfigurationOptions.GithubConfigurationOptions.Owner),
 		Repository:          types.StringValue(integration.ConfigurationOptions.GithubConfigurationOptions.Repository),
