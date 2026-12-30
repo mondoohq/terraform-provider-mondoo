@@ -23,6 +23,8 @@ import (
 
 // Ensure provider defined types fully satisfy framework interfaces.
 var _ resource.Resource = &S3BucketExportResource{}
+var _ resource.ResourceWithConfigValidators = &S3BucketExportResource{}
+var _ resource.ResourceWithModifyPlan = &S3BucketExportResource{}
 
 func NewExportS3BucketResource() resource.Resource {
 	return &S3BucketExportResource{}
@@ -45,7 +47,8 @@ type S3BucketExportResourceModel struct {
 	ExportFormat types.String `tfsdk:"export_format"`
 
 	// credentials
-	Credentials s3BucketExportCredentialModel `tfsdk:"credentials"`
+	CredentialMrn types.String                   `tfsdk:"credential_mrn"`
+	Credentials   *s3BucketExportCredentialModel `tfsdk:"credentials"`
 }
 
 type s3BucketExportCredentialModel struct {
@@ -57,31 +60,32 @@ type s3BucketExportKeyModel struct {
 	SecretKey types.String `tfsdk:"secret_key"`
 }
 
+func (m S3BucketExportResourceModel) GetConfigurationOptions() *mondoov1.AwsS3ConfigurationOptionsInput {
+	outputFormat := mondoov1.BucketOutputTypeJsonl
+	if strings.ToLower(m.ExportFormat.ValueString()) == "csv" {
+		outputFormat = mondoov1.BucketOutputTypeCsv
+	}
+
+	opts := &mondoov1.AwsS3ConfigurationOptionsInput{
+		Output:        outputFormat,
+		Bucket:        mondoov1.String(m.Bucket.ValueString()),
+		Region:        mondoov1.String(m.Region.ValueString()),
+		CredentialMrn: OptionalString(m.CredentialMrn),
+	}
+	if m.Credentials != nil {
+		opts.AccessKey = OptionalString(m.Credentials.Key.AccessKey)
+		opts.SecretAccessKey = OptionalString(m.Credentials.Key.SecretKey)
+	}
+	return opts
+}
+
 func (r *S3BucketExportResource) Metadata(ctx context.Context, req resource.MetadataRequest, resp *resource.MetadataResponse) {
 	resp.TypeName = req.ProviderTypeName + "_export_s3"
 }
 
 func (r *S3BucketExportResource) Schema(ctx context.Context, req resource.SchemaRequest, resp *resource.SchemaResponse) {
 	resp.Schema = schema.Schema{
-		MarkdownDescription: `Export data to an Amazon S3 bucket.
-			## Example Usage
-			` + "```hcl" + `
-			resource "mondoo_export_s3" "s3_export" {
-				name          = "My S3 Export Integration"
-				bucket_name   = "my-mondoo-exports"
-				region        = "us-west-2"
-				scope_mrn     = "//captain.api.mondoo.app/spaces/your-space-id"
-				export_format = "jsonl"
-
-				credentials = {
-					key = {
-						access_key = var.aws_access_key
-						secret_key = var.aws_secret_key
-					}
-				}
-			}
-			` + "```" + `
-		`,
+		MarkdownDescription: "Export data to an Amazon S3 bucket." + exportS3Credential.description(),
 		Attributes: map[string]schema.Attribute{
 			"space_id": schema.StringAttribute{
 				MarkdownDescription: "Mondoo space identifier. If there is no space ID, the provider space is used.",
@@ -141,9 +145,10 @@ func (r *S3BucketExportResource) Schema(ctx context.Context, req resource.Schema
 				Default:             stringdefault.StaticString("jsonl"),
 				Computed:            true,
 			},
+			"credential_mrn": exportS3Credential.attribute(),
 			"credentials": schema.SingleNestedAttribute{
-				MarkdownDescription: "Credentials for the Amazon S3 bucket.",
-				Required:            true,
+				MarkdownDescription: "Inline credentials for the Amazon S3 bucket. Set either this or `credential_mrn`.",
+				Optional:            true,
 				Attributes: map[string]schema.Attribute{
 					"key": schema.SingleNestedAttribute{
 						MarkdownDescription: "AWS access key credentials.",
@@ -165,6 +170,14 @@ func (r *S3BucketExportResource) Schema(ctx context.Context, req resource.Schema
 			},
 		},
 	}
+}
+
+func (r *S3BucketExportResource) ConfigValidators(_ context.Context) []resource.ConfigValidator {
+	return []resource.ConfigValidator{exportS3Credential}
+}
+
+func (r *S3BucketExportResource) ModifyPlan(ctx context.Context, req resource.ModifyPlanRequest, resp *resource.ModifyPlanResponse) {
+	exportS3Credential.modifyPlan(ctx, r.client, req, resp)
 }
 
 func (r *S3BucketExportResource) Configure(ctx context.Context, req resource.ConfigureRequest, resp *resource.ConfigureResponse) {
@@ -196,20 +209,8 @@ func (r *S3BucketExportResource) Create(ctx context.Context, req resource.Create
 		return
 	}
 
-	// Determine output format
-	outputFormat := mondoov1.BucketOutputTypeJsonl
-	if strings.ToLower(data.ExportFormat.ValueString()) == "csv" {
-		outputFormat = mondoov1.BucketOutputTypeCsv
-	}
-
 	configOpts := mondoov1.ClientIntegrationConfigurationInput{
-		AwsS3ConfigurationOptions: &mondoov1.AwsS3ConfigurationOptionsInput{
-			Output:          outputFormat,
-			Bucket:          mondoov1.String(data.Bucket.ValueString()),
-			Region:          mondoov1.String(data.Region.ValueString()),
-			AccessKey:       mondoov1.NewStringPtr(mondoov1.String(data.Credentials.Key.AccessKey.ValueString())),
-			SecretAccessKey: mondoov1.NewStringPtr(mondoov1.String(data.Credentials.Key.SecretKey.ValueString())),
-		},
+		AwsS3ConfigurationOptions: data.GetConfigurationOptions(),
 	}
 
 	var integration *CreateClientIntegrationPayload
@@ -295,25 +296,13 @@ func (r *S3BucketExportResource) Update(ctx context.Context, req resource.Update
 		return
 	}
 
-	// Determine output format
-	outputFormat := mondoov1.BucketOutputTypeJsonl
-	if strings.ToLower(data.ExportFormat.ValueString()) == "csv" {
-		outputFormat = mondoov1.BucketOutputTypeCsv
-	}
-
 	// Update the integration using the client
 	_, err := r.client.UpdateIntegration(ctx,
 		data.Mrn.ValueString(),
 		data.Name.ValueString(),
 		mondoov1.ClientIntegrationTypeAwsS3,
 		mondoov1.ClientIntegrationConfigurationInput{
-			AwsS3ConfigurationOptions: &mondoov1.AwsS3ConfigurationOptionsInput{
-				Output:          outputFormat,
-				Bucket:          mondoov1.String(data.Bucket.ValueString()),
-				Region:          mondoov1.String(data.Region.ValueString()),
-				AccessKey:       mondoov1.NewStringPtr(mondoov1.String(data.Credentials.Key.AccessKey.ValueString())),
-				SecretAccessKey: mondoov1.NewStringPtr(mondoov1.String(data.Credentials.Key.SecretKey.ValueString())),
-			},
+			AwsS3ConfigurationOptions: data.GetConfigurationOptions(),
 		})
 
 	if err != nil {
@@ -354,13 +343,6 @@ func (r *S3BucketExportResource) ImportState(ctx context.Context, req resource.I
 		Bucket:       types.StringValue(integration.ConfigurationOptions.AwsS3ConfigurationOptions.Bucket),
 		Region:       types.StringValue(integration.ConfigurationOptions.AwsS3ConfigurationOptions.Region),
 		ExportFormat: types.StringValue(integration.ConfigurationOptions.AwsS3ConfigurationOptions.Output),
-
-		Credentials: s3BucketExportCredentialModel{
-			Key: s3BucketExportKeyModel{
-				AccessKey: types.StringPointerValue(nil),
-				SecretKey: types.StringPointerValue(nil),
-			},
-		},
 	}
 
 	if integration.IsSpaceScoped() {

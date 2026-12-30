@@ -8,7 +8,6 @@ import (
 	"fmt"
 	"strings"
 
-	"github.com/hashicorp/terraform-plugin-framework-validators/resourcevalidator"
 	"github.com/hashicorp/terraform-plugin-framework-validators/stringvalidator"
 	"github.com/hashicorp/terraform-plugin-framework/path"
 	"github.com/hashicorp/terraform-plugin-framework/resource"
@@ -25,6 +24,7 @@ import (
 // Ensure provider defined types fully satisfy framework interfaces.
 var _ resource.Resource = &ExportGcsBucketResource{}
 var _ resource.ResourceWithConfigValidators = &ExportGcsBucketResource{}
+var _ resource.ResourceWithModifyPlan = &ExportGcsBucketResource{}
 
 func NewMondooExportGSCBucketResource() resource.Resource {
 	return &ExportGcsBucketResource{}
@@ -47,7 +47,8 @@ type ExportGcsBucketResourceModel struct {
 	WifSubject   types.String `tfsdk:"wif_subject"`
 
 	// credentials
-	Credential exportGcsBucketCredentialModel `tfsdk:"credentials"`
+	CredentialMrn types.String                    `tfsdk:"credential_mrn"`
+	Credential    *exportGcsBucketCredentialModel `tfsdk:"credentials"`
 }
 
 type exportGcsBucketCredentialModel struct {
@@ -62,18 +63,16 @@ func (m ExportGcsBucketResourceModel) GetConfigurationOptions() *mondoov1.GcsBuc
 	}
 
 	opts := &mondoov1.GcsBucketConfigurationOptionsInput{
-		Output: outputFormat,
-		Bucket: mondoov1.String(m.BucketName.ValueString()),
+		Output:        outputFormat,
+		Bucket:        mondoov1.String(m.BucketName.ValueString()),
+		CredentialMrn: OptionalString(m.CredentialMrn),
 	}
 
-	if !m.Credential.PrivateKey.IsNull() && !m.Credential.PrivateKey.IsUnknown() {
-		opts.ServiceAccount = mondoov1.NewStringPtr(mondoov1.String(m.Credential.PrivateKey.ValueString()))
-	}
-
-	if m.Credential.Wif != nil {
-		opts.WifAudience = mondoov1.NewStringPtr(mondoov1.String(m.Credential.Wif.Audience.ValueString()))
-		if !m.Credential.Wif.ServiceAccountEmail.IsNull() && !m.Credential.Wif.ServiceAccountEmail.IsUnknown() {
-			opts.WifServiceAccountEmail = mondoov1.NewStringPtr(mondoov1.String(m.Credential.Wif.ServiceAccountEmail.ValueString()))
+	if m.Credential != nil {
+		opts.ServiceAccount = OptionalString(m.Credential.PrivateKey)
+		if wif := m.Credential.Wif; wif != nil {
+			opts.WifAudience = mondoov1.NewStringPtr(mondoov1.String(wif.Audience.ValueString()))
+			opts.WifServiceAccountEmail = OptionalString(wif.ServiceAccountEmail)
 		}
 	}
 
@@ -86,20 +85,7 @@ func (r *ExportGcsBucketResource) Metadata(ctx context.Context, req resource.Met
 
 func (r *ExportGcsBucketResource) Schema(ctx context.Context, req resource.SchemaRequest, resp *resource.SchemaResponse) {
 	resp.Schema = schema.Schema{
-		MarkdownDescription: `Export data to a Google Cloud Storage bucket.
-			## Example Usage
-			` + "```hcl" + `
-			resource "mondoo_export_gcs_bucket" "test" {
-				name          = "bucket-export-integration"
-				bucket_name   = "my-bucket-name"
-				scope_mrn     = "//captain.api.mondoo.app/spaces/your-space-id"
-				export_format = "jsonl"
-				credentials = {
-					private_key = base64decode(google_service_account_key.mondoo_integration.private_key)
-				}
-			}
-			` + "```" + `
-		`,
+		MarkdownDescription: "Export data to a Google Cloud Storage bucket." + exportGcsBucketCredential.description(),
 		Attributes: map[string]schema.Attribute{
 			"space_id": schema.StringAttribute{
 				MarkdownDescription: "Mondoo space identifier. If there is no space ID, the provider space is used.",
@@ -163,17 +149,18 @@ func (r *ExportGcsBucketResource) Schema(ctx context.Context, req resource.Schem
 					stringplanmodifier.UseStateForUnknown(),
 				},
 			},
+			"credential_mrn": exportGcsBucketCredential.attribute(),
 			"credentials": schema.SingleNestedAttribute{
-				MarkdownDescription: "Credentials for the Google Cloud Storage bucket. Provide either a static service account `private_key` or a `wif` block for workload identity federation.",
-				Required:            true,
+				MarkdownDescription: "Inline credentials for the Google Cloud Storage bucket. Provide either a static service account `private_key` or a `wif` block for workload identity federation. Set either this or `credential_mrn`.",
+				Optional:            true,
 				Attributes: map[string]schema.Attribute{
 					"private_key": schema.StringAttribute{
-						MarkdownDescription: "Private key for the service account in JSON format. Mutually exclusive with `wif`.",
+						MarkdownDescription: "Private key for the service account in JSON format. Mutually exclusive with `credential_mrn` and `wif`.",
 						Optional:            true,
 						Sensitive:           true,
 					},
 					"wif": schema.SingleNestedAttribute{
-						MarkdownDescription: "Workload identity federation configuration. Mutually exclusive with `private_key`.",
+						MarkdownDescription: "Workload identity federation configuration. Mutually exclusive with `credential_mrn` and `private_key`.",
 						Optional:            true,
 						Attributes: map[string]schema.Attribute{
 							"audience": schema.StringAttribute{
@@ -192,13 +179,12 @@ func (r *ExportGcsBucketResource) Schema(ctx context.Context, req resource.Schem
 	}
 }
 
-func (r *ExportGcsBucketResource) ConfigValidators(ctx context.Context) []resource.ConfigValidator {
-	return []resource.ConfigValidator{
-		resourcevalidator.ExactlyOneOf(
-			path.MatchRoot("credentials").AtName("private_key"),
-			path.MatchRoot("credentials").AtName("wif"),
-		),
-	}
+func (r *ExportGcsBucketResource) ConfigValidators(_ context.Context) []resource.ConfigValidator {
+	return []resource.ConfigValidator{exportGcsBucketCredential}
+}
+
+func (r *ExportGcsBucketResource) ModifyPlan(ctx context.Context, req resource.ModifyPlanRequest, resp *resource.ModifyPlanResponse) {
+	exportGcsBucketCredential.modifyPlan(ctx, r.client, req, resp)
 }
 
 func (r *ExportGcsBucketResource) Configure(ctx context.Context, req resource.ConfigureRequest, resp *resource.ConfigureResponse) {
@@ -320,7 +306,7 @@ func (r *ExportGcsBucketResource) Read(ctx context.Context, req resource.ReadReq
 	}
 	opts := integration.ConfigurationOptions.GcsBucketConfigurationOptions
 	data.WifSubject = types.StringValue(opts.WifSubject)
-	if data.Credential.Wif != nil {
+	if data.Credential != nil && data.Credential.Wif != nil {
 		data.Credential.Wif.Audience = types.StringValue(opts.WifAudience)
 		data.Credential.Wif.ServiceAccountEmail = stringOrNull(opts.WifServiceAccountEmail)
 	}
@@ -385,15 +371,13 @@ func (r *ExportGcsBucketResource) ImportState(ctx context.Context, req resource.
 		BucketName:   types.StringValue(opts.Bucket),
 		ExportFormat: types.StringValue(opts.Output),
 		WifSubject:   types.StringValue(opts.WifSubject),
-
-		Credential: exportGcsBucketCredentialModel{
-			PrivateKey: types.StringPointerValue(nil),
-		},
 	}
 	if opts.WifAudience != "" {
-		model.Credential.Wif = &gcpWifCredentialModel{
-			Audience:            types.StringValue(opts.WifAudience),
-			ServiceAccountEmail: stringOrNull(opts.WifServiceAccountEmail),
+		model.Credential = &exportGcsBucketCredentialModel{
+			Wif: &gcpWifCredentialModel{
+				Audience:            types.StringValue(opts.WifAudience),
+				ServiceAccountEmail: stringOrNull(opts.WifServiceAccountEmail),
+			},
 		}
 	}
 

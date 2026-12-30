@@ -52,7 +52,7 @@ func TestIntegrationCredentialMrn(t *testing.T) {
 
 // integrationCredentialCase is an integration that accepts a stored credential.
 type integrationCredentialCase struct {
-	name       string // mondoo_integration_<name>
+	name       string // mondoo_<name>
 	new        func() fwresource.Resource
 	credential integrationCredential
 	options    string // field of ClientIntegrationConfigurationInput
@@ -62,6 +62,10 @@ type integrationCredentialCase struct {
 	inline     string // the inline secret, with %s in place of its value
 	secret     string
 	stored     string // attributes of the mondoo_credential_* resource
+
+	keyless        string // an inline option without a secret
+	org            string // organization, if the integration can't be in a space
+	renameReplaces bool
 }
 
 const testPlaceholderKey = `{"type":"service_account","project_id":"example","client_email":"mondoo@example.iam.gserviceaccount.com","private_key":"placeholder"}`
@@ -69,21 +73,21 @@ const testPlaceholderKey = `{"type":"service_account","project_id":"example","cl
 func integrationCredentialCases() []integrationCredentialCase {
 	return []integrationCredentialCase{
 		{
-			name: "okta", new: NewIntegrationOktaResource, credential: integrationOktaCredential,
+			name: "integration_okta", new: NewIntegrationOktaResource, credential: integrationOktaCredential,
 			options: "oktaConfigurationOptions", secretKey: "token",
 			owned:  `organization = "dev-123456.okta.com"`,
 			inline: `token = %s`, secret: "placeholder-1",
 			stored: "domain = \"dev-123456.okta.com\"\napi_token = \"placeholder\"",
 		},
 		{
-			name: "google_workspace", new: NewIntegrationGoogleWorkspaceResource, credential: integrationGoogleWorkspaceCredential,
+			name: "integration_google_workspace", new: NewIntegrationGoogleWorkspaceResource, credential: integrationGoogleWorkspaceCredential,
 			options: "googleWorkspaceConfigurationOptions", secretKey: "serviceAccount",
 			config: "customer_id = \"C0123\"\nimpersonated_user_email = \"admin@example.com\"",
 			inline: `service_account = %s`, secret: testPlaceholderKey,
 			stored: fmt.Sprintf("credentials_json = %q", testPlaceholderKey),
 		},
 		{
-			name: "azure_devops", new: NewIntegrationAzureDevopsResource, credential: integrationAzureDevopsCredential,
+			name: "integration_azure_devops", new: NewIntegrationAzureDevopsResource, credential: integrationAzureDevopsCredential,
 			options: "azureDevopsConfigurationOptions", secretKey: "clientSecret",
 			config: "auto_close_tickets = false\nauto_create_tickets = false\norganization_url = \"https://dev.azure.com/tf-acc\"",
 			owned: "tenant_id = \"11111111-1111-1111-1111-111111111111\"\n" +
@@ -93,37 +97,101 @@ func integrationCredentialCases() []integrationCredentialCase {
 				"client_id = \"22222222-2222-2222-2222-222222222222\"\nclient_secret = \"placeholder\"",
 		},
 		{
-			name: "slack", new: NewIntegrationSlackResource, credential: integrationSlackCredential,
+			name: "integration_slack", new: NewIntegrationSlackResource, credential: integrationSlackCredential,
 			options: "slackConfigurationOptions", secretKey: "slackToken",
 			inline: `slack_token = %s`, secret: "xoxa-1234567890abc",
 			stored: `bot_token = "placeholder"`,
 		},
 		{
-			name: "shodan", new: NewIntegrationShodanResource, credential: integrationShodanCredential,
+			name: "integration_shodan", new: NewIntegrationShodanResource, credential: integrationShodanCredential,
 			options: "shodanConfigurationOptions", secretKey: "token",
 			config: `targets = ["8.8.8.8"]`,
 			inline: "credentials = {\n token = %s\n}", secret: "placeholder-1",
 			stored: `api_key = "placeholder"`,
 		},
 		{
-			name: "github", new: NewIntegrationGithubResource, credential: integrationGithubCredential,
+			name: "integration_github", new: NewIntegrationGithubResource, credential: integrationGithubCredential,
 			options: "githubConfigurationOptions", secretKey: "token",
 			config: `owner = "lunalectric"`,
 			inline: "credentials = {\n token = %s\n}", secret: fakeGithubClassicToken(),
 			stored: `token = "placeholder"`,
 		},
 		{
-			name: "gitlab", new: NewIntegrationGitlabResource, credential: integrationGitlabCredential,
+			name: "integration_gitlab", new: NewIntegrationGitlabResource, credential: integrationGitlabCredential,
 			options: "gitlabConfigurationOptions", secretKey: "token",
 			owned:  `base_url = "https://gitlab.example.com"`,
 			inline: "credentials = {\n token = %s\n}", secret: "placeholder-1",
 			stored: "token = \"placeholder\"\nbase_url = \"https://gitlab.example.com\"",
 		},
+		{
+			name: "export_bigquery", new: NewMondooExportBigQueryResource, credential: exportBigQueryCredential,
+			options: "bigqueryConfigurationOptions", secretKey: "serviceAccount",
+			config: `dataset_id = "project-id.dataset_id"`,
+			inline: `service_account_key = %s`, secret: testPlaceholderKey,
+			stored:  fmt.Sprintf("credentials_json = %q", testPlaceholderKey),
+			keyless: testPlaceholderWif, renameReplaces: true,
+		},
+		{
+			name: "export_gcs_bucket", new: NewMondooExportGSCBucketResource, credential: exportGcsBucketCredential,
+			options: "gcsBucketConfigurationOptions", secretKey: "serviceAccount",
+			config: "bucket_name = \"example-bucket\"\nexport_format = \"JSONL\"",
+			inline: "credentials = {\n private_key = %s\n}", secret: testPlaceholderKey,
+			stored:  fmt.Sprintf("credentials_json = %q", testPlaceholderKey),
+			keyless: testPlaceholderWif, renameReplaces: true,
+		},
+		{
+			name: "export_google_scc", new: NewExportGoogleSccResource, credential: exportGoogleSccCredential,
+			options: "googleSccExportConfigurationOptions", secretKey: "serviceAccount",
+			config: `source_name = "organizations/123456789/sources/987654321"`,
+			inline: "credentials = {\n private_key = %s\n}", secret: testPlaceholderKey,
+			stored:  fmt.Sprintf("credentials_json = %q", testPlaceholderKey),
+			keyless: testPlaceholderWif,
+		},
+		{
+			name: "integration_audit_log_export", new: NewIntegrationAuditLogExportResource, credential: integrationAuditLogExportCredential,
+			options: "auditLogExportConfigurationOptions", secretKey: "serviceAccountJson",
+			config: `bucket = "example-bucket"`,
+			inline: `service_account_json = %s`, secret: testPlaceholderKey,
+			stored:  fmt.Sprintf("credentials_json = %q", testPlaceholderKey),
+			keyless: "wif_audience = \"//iam.googleapis.com/example\"\nwif_service_account_email = \"mondoo@example.iam.gserviceaccount.com\"",
+			org:     "example-org",
+		},
+		{
+			name: "export_s3", new: NewExportS3BucketResource, credential: exportS3Credential,
+			options: "awsS3ConfigurationOptions", secretKey: "secretAccessKey",
+			config: "bucket_name = \"example-bucket\"\nregion = \"us-east-1\"",
+			inline: "credentials = {\n key = {\n access_key = \"placeholder-id\"\n secret_key = %s\n}\n}", secret: "placeholder-1",
+			stored:         "access_key_id = \"placeholder-id\"\nsecret_access_key = \"placeholder\"",
+			renameReplaces: true,
+		},
+		{
+			name: "export_aws_security_hub", new: NewExportAwsSecurityHubResource, credential: exportAwsSecurityHubCredential,
+			options: "awsSecurityHubExportConfigurationOptions", secretKey: "secretAccessKey",
+			config: "region = \"us-east-1\"\naws_account_id = \"123456789012\"\n" +
+				"product_arn = \"arn:aws:securityhub:us-east-1:123456789012:product/123456789012/default\"",
+			inline: "credentials = {\n access_key = \"placeholder-id\"\n secret_key = %s\n}", secret: "placeholder-1",
+			stored: "access_key_id = \"placeholder-id\"\nsecret_access_key = \"placeholder\"",
+		},
 	}
 }
 
+const testPlaceholderWif = `credentials = {
+  wif = {
+    audience              = "//iam.googleapis.com/example"
+    service_account_email = "mondoo@example.iam.gserviceaccount.com"
+  }
+}`
+
+// orgAttribute puts the integration and its credentials into the organization.
+func (c integrationCredentialCase) orgAttribute() string {
+	if c.org == "" {
+		return ""
+	}
+	return fmt.Sprintf("org_id = %q", c.org)
+}
+
 func (c integrationCredentialCase) address() string {
-	return "mondoo_integration_" + c.name + ".test"
+	return "mondoo_" + c.name + ".test"
 }
 
 func (c integrationCredentialCase) credentialAddress(name string) string {
@@ -131,8 +199,8 @@ func (c integrationCredentialCase) credentialAddress(name string) string {
 }
 
 func (c integrationCredentialCase) integration(attributes ...string) string {
-	return fmt.Sprintf("resource \"mondoo_integration_%s\" \"test\" {\nname = \"credential-test\"\n%s\n%s\n}\n",
-		c.name, c.config, strings.Join(attributes, "\n"))
+	return fmt.Sprintf("resource \"mondoo_%s\" \"test\" {\nname = \"credential-test\"\n%s\n%s\n%s\n}\n",
+		c.name, c.orgAttribute(), c.config, strings.Join(attributes, "\n"))
 }
 
 func (c integrationCredentialCase) inlineSecret(expression string) string {
@@ -146,7 +214,7 @@ func (c integrationCredentialCase) withInlineSecret() string {
 // storedCredential returns the configuration of a credential, and the
 // attribute that references it.
 func (c integrationCredentialCase) storedCredential(name string) (config, ref string) {
-	return fmt.Sprintf("resource \"mondoo_credential_%s\" %q {\nname = \"credential-test-%s-%s\"\n%s\n}\n", c.credential.resources[0], name, c.name, name, c.stored),
+	return fmt.Sprintf("resource \"mondoo_credential_%s\" %q {\nname = \"credential-test-%s\"\n%s\n%s\n}\n", c.credential.resources[0], name, name, c.orgAttribute(), c.stored),
 		"credential_mrn = " + c.credentialAddress(name) + ".mrn"
 }
 
@@ -166,7 +234,7 @@ func secretKeys() (keys []string) {
 // fakeIntegrationAPI adds integrations to fakeCredentialAPI. Like the real API,
 // it stores an inline secret as a credential of its own (minted), writes a new
 // inline secret into the credential in use, and refuses to switch an
-// integration that keeps its secret itself.
+// integration that keeps its secret itself or needs none.
 type fakeIntegrationAPI struct {
 	*fakeCredentialAPI
 	integrations sync.Mutex
@@ -174,6 +242,8 @@ type fakeIntegrationAPI struct {
 	failReads    bool
 	created      int
 	inUse        map[string]string           // integration to credential
+	names        map[string]string           // integration to name
+	options      map[string]map[string]any   // integration to its options
 	overwritten  []string                    // credentials that an inline secret was written into
 	requests     []map[string]map[string]any // configuration options received
 }
@@ -186,7 +256,7 @@ func (f *fakeIntegrationAPI) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 	}
 	var req graphqlRequest
 	var input struct {
-		Mrn, ScopeMrn        string
+		Mrn, Name, ScopeMrn  string
 		ConfigurationOptions map[string]map[string]any
 	}
 	if err := json.Unmarshal(body, &req); err != nil {
@@ -215,9 +285,11 @@ func (f *fakeIntegrationAPI) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 		_ = json.NewEncoder(w).Encode(map[string]any{"data": map[string]any{operation: data}})
 	}
 
-	var ref, secret string
-	for _, options := range input.ConfigurationOptions {
+	var ref, secret, wif string
+	var options map[string]any
+	for _, options = range input.ConfigurationOptions {
 		ref, _ = options["credentialMrn"].(string)
+		wif, _ = options["wifAudience"].(string)
 		for _, key := range secretKeys() {
 			if v, _ := options[key].(string); v != "" {
 				secret = v
@@ -225,24 +297,30 @@ func (f *fakeIntegrationAPI) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 		}
 		f.requests = append(f.requests, input.ConfigurationOptions)
 	}
-	if ref != "" && secret != "" {
+	if (ref != "" && secret != "") || (wif != "" && ref+secret != "") {
 		fail("mutually exclusive")
 		return
 	}
 
 	switch {
 	case strings.Contains(req.Query, "createClientIntegration("):
-		if ref == "" && secret == "" {
+		if ref+secret+wif == "" {
 			fail("a credential is required")
 			return
 		}
 		f.created++
-		mrn := fmt.Sprintf("//integration.api.mondoo.app/spaces/%s/integrations/i%d", fakeCredentialSpace, f.created)
-		if ref == "" && !f.noMint {
+		scope, isOrg := strings.CutPrefix(input.ScopeMrn, orgPrefix)
+		if isOrg {
+			scope = "organizations/" + scope
+		} else {
+			scope = "spaces/" + fakeCredentialSpace
+		}
+		mrn := fmt.Sprintf("//integration.api.mondoo.app/%s/integrations/i%d", scope, f.created)
+		if secret != "" && !f.noMint {
 			ref = "minted-" + mrn
 		}
-		f.inUse[mrn] = ref
-		answer("createClientIntegration", map[string]any{"integration": map[string]any{"mrn": mrn, "name": "credential-test"}})
+		f.inUse[mrn], f.names[mrn], f.options[mrn] = ref, input.Name, options
+		answer("createClientIntegration", map[string]any{"integration": map[string]any{"mrn": mrn, "name": input.Name}})
 	case strings.Contains(req.Query, "updateClientIntegrationConfiguration("):
 		current := f.inUse[input.Mrn]
 		switch {
@@ -254,7 +332,8 @@ func (f *fakeIntegrationAPI) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 		case secret != "" && current != "":
 			f.overwritten = append(f.overwritten, current)
 		}
-		answer("updateClientIntegrationConfiguration", map[string]any{"name": "credential-test"})
+		f.names[input.Mrn], f.options[input.Mrn] = input.Name, options
+		answer("updateClientIntegrationConfiguration", map[string]any{"name": input.Name})
 	case strings.Contains(req.Query, "deleteClientIntegration("):
 		delete(f.inUse, input.Mrn)
 		answer("deleteClientIntegration", map[string]any{"mrn": input.Mrn})
@@ -268,13 +347,20 @@ func (f *fakeIntegrationAPI) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 			fail("try again")
 			return
 		}
-		integration := map[string]any{"configurationOptions": map[string]any{}}
+		// What the exports read back.
+		readable := map[string]any{}
+		for _, key := range []string{"bucket", "output", "datasetId", "sourceName", "region", "awsAccountId", "productArn", "wifAudience", "wifServiceAccountEmail"} {
+			if v, ok := f.options[mrn][key]; ok {
+				readable[key] = v
+			}
+		}
+		integration := map[string]any{"configurationOptions": readable}
 		if asksCredentials {
 			credentials := []any{}
 			if inUse := f.inUse[mrn]; inUse != "" {
 				credentials = append(credentials, map[string]any{"purpose": "default", "mrn": inUse})
 			}
-			integration["mrn"], integration["name"], integration["credentials"] = mrn, "credential-test", credentials
+			integration["mrn"], integration["name"], integration["credentials"] = mrn, f.names[mrn], credentials
 		}
 		answer("clientIntegration", map[string]any{"integration": integration})
 	default:
@@ -380,6 +466,8 @@ func newFakeIntegrationAPI(t *testing.T) (*fakeIntegrationAPI, *planRecorder, ma
 	api := &fakeIntegrationAPI{
 		fakeCredentialAPI: &fakeCredentialAPI{credentials: map[string]*fakeCredential{}, fail: map[string]string{}},
 		inUse:             map[string]string{},
+		names:             map[string]string{},
+		options:           map[string]map[string]any{},
 	}
 	srv := httptest.NewServer(api)
 	t.Cleanup(srv.Close)
@@ -419,9 +507,11 @@ func TestIntegrationCredentialSpecs(t *testing.T) {
 			}
 			require.Contains(t, resp.Schema.Attributes, "credential_mrn")
 			for _, option := range tc.credential.inline {
-				attribute, diags := resp.Schema.AttributeAtPath(context.Background(), option.path)
-				require.False(t, diags.HasError(), diags)
-				assert.True(t, attribute.IsOptional(), "%s is optional", option.path)
+				for _, p := range []path.Path{option.path, path.Empty().AtName(option.path.Steps()[0].String())} {
+					attribute, diags := resp.Schema.AttributeAtPath(context.Background(), p)
+					require.False(t, diags.HasError(), diags)
+					assert.True(t, attribute.IsOptional(), "%s is optional", p)
+				}
 				for _, p := range option.secrets {
 					secret, diags := resp.Schema.AttributeAtPath(context.Background(), p)
 					require.False(t, diags.HasError(), diags)
@@ -443,7 +533,7 @@ func TestIntegrationCredentialCasesAreComplete(t *testing.T) {
 	ctx := context.Background()
 	covered := map[string]bool{}
 	for _, tc := range integrationCredentialCases() {
-		covered["mondoo_integration_"+tc.name] = true
+		covered["mondoo_"+tc.name] = true
 	}
 	for _, newResource := range New("test")().Resources(ctx) {
 		r := newResource()
@@ -551,6 +641,9 @@ func TestIntegrationSwitchCredential(t *testing.T) {
 					if options[tc.secretKey] != wantSecret || (ref != "") != wantRef {
 						return fmt.Errorf("unexpected credentials in the request: %v", options)
 					}
+					if wantRef && (options["accessKey"] != nil || options["wifAudience"] != nil) {
+						return fmt.Errorf("inline values next to the reference: %v", options)
+					}
 					return nil
 				}
 			}
@@ -569,21 +662,23 @@ func TestIntegrationSwitchCredential(t *testing.T) {
 				}
 			}
 
+			steps := []resource.TestStep{{
+				Config:            inline,
+				ConfigPlanChecks:  expectAction(tc.address(), plancheck.ResourceActionCreate),
+				ConfigStateChecks: []statecheck.StateCheck{mrn.same()},
+				Check:             resource.ComposeTestCheckFunc(sent(tc.secret, false), warned(recommendedWarning)),
+			}}
+			if !tc.renameReplaces {
+				steps = append(steps, resource.TestStep{
+					// Unrelated changes don't repeat the recommendation.
+					Config:           strings.Replace(inline, "credential-test", "renamed", 1),
+					ConfigPlanChecks: expectAction(tc.address(), plancheck.ResourceActionUpdate),
+					Check:            warned(),
+				}, resource.TestStep{Config: inline})
+			}
 			resource.UnitTest(t, resource.TestCase{
 				ProtoV6ProviderFactories: factories,
-				Steps: []resource.TestStep{
-					{
-						Config:            inline,
-						ConfigPlanChecks:  expectAction(tc.address(), plancheck.ResourceActionCreate),
-						ConfigStateChecks: []statecheck.StateCheck{mrn.same()},
-						Check:             resource.ComposeTestCheckFunc(sent(tc.secret, false), warned(recommendedWarning)),
-					},
-					{
-						// Unrelated changes don't repeat the recommendation.
-						Config:           strings.Replace(inline, "credential-test", "renamed", 1),
-						ConfigPlanChecks: expectAction(tc.address(), plancheck.ResourceActionUpdate),
-						Check:            warned(),
-					},
+				Steps: append(steps, []resource.TestStep{
 					{
 						// The credential is created in the same apply, so its mrn is unknown.
 						Config:            tc.withStoredCredential("a"),
@@ -601,7 +696,7 @@ func TestIntegrationSwitchCredential(t *testing.T) {
 					},
 					{
 						Config:      inline,
-						ExpectError: regexp.MustCompile(`Can't Go Back to an Inline Secret`),
+						ExpectError: regexp.MustCompile(`Can't Go Back to an Inline Credential`),
 					},
 					{
 						Config:           inline,
@@ -609,7 +704,7 @@ func TestIntegrationSwitchCredential(t *testing.T) {
 						ConfigPlanChecks: expectAction(tc.address(), plancheck.ResourceActionReplace),
 						Check:            sent(tc.secret, false),
 					},
-				},
+				}...),
 			})
 			for _, credential := range api.overwritten {
 				assert.Contains(t, credential, "minted-", "an inline secret was written into a managed credential")
@@ -717,6 +812,43 @@ func TestIntegrationSwitchCredentialChecked(t *testing.T) {
 	}
 }
 
+// TestIntegrationSwitchFromKeyless moves an integration that has no secret, such
+// as one with workload identity federation, to a stored credential and back.
+func TestIntegrationSwitchFromKeyless(t *testing.T) {
+	for _, tc := range integrationCredentialCases() {
+		if tc.keyless == "" {
+			continue
+		}
+		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
+			_, plans, factories := newFakeIntegrationAPI(t)
+			warnings := func(want string) resource.TestCheckFunc {
+				return func(*terraform.State) error {
+					if got := strings.Join(plans.take(), "\n"); !strings.Contains(got, want) || (want == "") != (got == "") {
+						return fmt.Errorf("got warnings %q, want %q", got, want)
+					}
+					return nil
+				}
+			}
+			resource.UnitTest(t, resource.TestCase{
+				ProtoV6ProviderFactories: factories,
+				Steps: []resource.TestStep{
+					{Config: tc.integration(tc.keyless), Check: warnings("")},
+					{
+						Config:           tc.withStoredCredential("a"),
+						ConfigPlanChecks: expectAction(tc.address(), plancheck.ResourceActionReplace),
+						Check:            warnings(replacedWarning),
+					},
+					{
+						Config:      tc.integration(tc.keyless),
+						ExpectError: regexp.MustCompile(`(?s)Can't Go Back to an Inline Credential.*keep\s+using\s+it`),
+					},
+				},
+			})
+		})
+	}
+}
+
 // TestIntegrationSwitchCredentialUnchecked fails the lookup: the plan must not
 // replace the integration.
 func TestIntegrationSwitchCredentialUnchecked(t *testing.T) {
@@ -780,8 +912,15 @@ func TestIntegrationCredentialImport(t *testing.T) {
 		t.Run(tc.name, func(t *testing.T) {
 			t.Parallel()
 			api, _, factories := newFakeIntegrationAPI(t)
-			const mrn = "//integration.api.mondoo.app/spaces/" + fakeCredentialSpace + "/integrations/existing"
-			api.inUse[mrn] = "minted-" + mrn
+			mrn := "//integration.api.mondoo.app/spaces/" + fakeCredentialSpace + "/integrations/existing"
+			if tc.org != "" {
+				mrn = "//integration.api.mondoo.app/organizations/" + tc.org + "/integrations/existing"
+			}
+			resource.UnitTest(t, resource.TestCase{
+				ProtoV6ProviderFactories: factories,
+				Steps:                    []resource.TestStep{{Config: tc.withInlineSecret()}},
+			})
+			api.inUse[mrn], api.names[mrn], api.options[mrn] = "minted-"+mrn, "credential-test", api.lastRequest(tc.options)
 			resource.UnitTest(t, resource.TestCase{
 				ProtoV6ProviderFactories: factories,
 				Steps: []resource.TestStep{
@@ -830,9 +969,14 @@ func TestIntegrationCredentialValidation(t *testing.T) {
 				steps["inline secret without "+o.name] = resource.TestStep{Config: tc.integration(secret), ExpectError: regexp.MustCompile("`" + o.name + "` is required")}
 			}
 		}
-		if tc.credential.inline[0].path.Equal(path.Root("credentials")) {
+		if tc.keyless != "" {
+			steps["both, keyless"] = resource.TestStep{Config: tc.integration(knownRef, tc.keyless), ExpectError: regexp.MustCompile(either)}
+			steps["keyless, unknown reference"] = resource.TestStep{Config: credential + tc.integration(ref, tc.keyless), ExpectError: regexp.MustCompile(either)}
+		}
+		if tc.credential.inline[0].path.Steps()[0].Equal(path.PathStepAttributeName("credentials")) {
+			steps["empty object"] = resource.TestStep{Config: tc.integration("credentials = {}"), ExpectError: regexp.MustCompile(`Missing Credential|Incorrect\s+attribute\s+value\s+type`)}
 			steps["both, unknown object"] = resource.TestStep{
-				Config:      fmt.Sprintf("resource \"terraform_data\" \"test\" {\ninput = { token = %q }\n}\n", tc.secret) + tc.integration(knownRef, "credentials = terraform_data.test.output"),
+				Config:      "resource \"terraform_data\" \"test\" {\n" + strings.Replace(secret, "credentials", "input", 1) + "\n}\n" + tc.integration(knownRef, "credentials = terraform_data.test.output"),
 				ExpectError: regexp.MustCompile(either),
 			}
 		}
@@ -875,10 +1019,23 @@ func integrationCredentialInUse(s *terraform.State, address string) (string, err
 	return credentialInUse(context.Background(), &ExtendedGqlClient{Client: client}, mrn)
 }
 
+func accIntegrationCredentialCases(t *testing.T) []integrationCredentialCase {
+	t.Helper()
+	orgID, err := getOrgId()
+	require.NoError(t, err)
+	cases := integrationCredentialCases()
+	for i := range cases {
+		if cases[i].org != "" {
+			cases[i].org = orgID
+		}
+	}
+	return cases
+}
+
 // TestAccIntegrationSwitchToCredential moves every integration from its inline
 // secret to a credential that is created in the same apply, and back.
 func TestAccIntegrationSwitchToCredential(t *testing.T) {
-	cases := integrationCredentialCases()
+	cases := accIntegrationCredentialCases(t)
 	provider := fmt.Sprintf("provider \"mondoo\" {\n  space = %q\n}\n", accSpace.ID())
 	inline, stored := provider, provider
 	created := map[string]string{} // integration to the credential that the API made from the inline secret
@@ -887,7 +1044,7 @@ func TestAccIntegrationSwitchToCredential(t *testing.T) {
 	var sameBefore, sameAfter []statecheck.StateCheck
 	for _, tc := range cases {
 		inline += tc.withInlineSecret()
-		stored += tc.withStoredCredential("a")
+		stored += tc.withStoredCredential(tc.name)
 		createChecks = append(createChecks, plancheck.ExpectResourceAction(tc.address(), plancheck.ResourceActionCreate))
 		updateChecks = append(updateChecks, plancheck.ExpectResourceAction(tc.address(), plancheck.ResourceActionUpdate))
 		mrn := newCompareMrn(tc.address())
@@ -910,7 +1067,7 @@ func TestAccIntegrationSwitchToCredential(t *testing.T) {
 		}
 	}
 	usesStored := eachIntegration(func(tc integrationCredentialCase, s *terraform.State, inUse string) error {
-		want, err := credentialMrn(tc.credentialAddress("a"))(s)
+		want, err := credentialMrn(tc.credentialAddress(tc.name))(s)
 		if err != nil {
 			return err
 		}
@@ -944,7 +1101,7 @@ func TestAccIntegrationSwitchToCredential(t *testing.T) {
 			},
 			{
 				Config:      inline,
-				ExpectError: regexp.MustCompile(`Can't Go Back to an Inline Secret`),
+				ExpectError: regexp.MustCompile(`Can't Go Back to an Inline Credential`),
 			},
 			{
 				// The refused change left everything as it was.
@@ -961,11 +1118,11 @@ func TestAccIntegrationSwitchToCredential(t *testing.T) {
 func TestAccIntegrationWithCredential(t *testing.T) {
 	config := fmt.Sprintf("provider \"mondoo\" {\n  space = %q\n}\n", accSpace.ID())
 	var checks []resource.TestCheckFunc
-	for _, tc := range integrationCredentialCases() {
-		credential, ref := tc.storedCredential("new")
+	for _, tc := range accIntegrationCredentialCases(t) {
+		credential, ref := tc.storedCredential(tc.name)
 		config += credential + tc.integration(ref)
 		checks = append(checks, func(s *terraform.State) error {
-			want, err := credentialMrn(tc.credentialAddress("new"))(s)
+			want, err := credentialMrn(tc.credentialAddress(tc.name))(s)
 			if err != nil {
 				return err
 			}
