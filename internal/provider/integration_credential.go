@@ -189,6 +189,9 @@ func credentialIsSet(v attr.Value) bool {
 // Before the plan, an unknown value may still turn out to be null, and is
 // skipped. In the plan it counts as set: that is a value from a resource that
 // the same apply creates, and the apply would fail halfway.
+//
+// No message points at an inline secret, or at an object that has one: Terraform
+// prints the source of what a message points at, also if it is sensitive.
 func (c integrationCredential) validate(ctx context.Context, config attributeGetter, planning bool) (diags diag.Diagnostics) {
 	// The framework reads an attribute of an unknown object as null.
 	value := func(p path.Path) (v attr.Value) {
@@ -214,7 +217,7 @@ func (c integrationCredential) validate(ctx context.Context, config attributeGet
 		return credentialIsSet(v) && (planning || !v.IsUnknown())
 	}
 
-	if ref.IsNull() && !slices.ContainsFunc(options, func(v attr.Value) bool { return !v.IsNull() }) {
+	if !credentialIsSet(ref) && !slices.ContainsFunc(options, func(v attr.Value) bool { return !v.IsNull() }) {
 		diags.AddError("Missing Credential", fmt.Sprintf("Set `credential_mrn` to the `mrn` of a %s, or set %s.", c.resourceNames(), c.inlineNames()))
 		return diags
 	}
@@ -222,7 +225,7 @@ func (c integrationCredential) validate(ctx context.Context, config attributeGet
 	var known []path.Path
 	for i, option := range c.inline {
 		if counts(ref) && counts(options[i]) {
-			diags.AddAttributeError(option.path, "Conflicting Credentials", fmt.Sprintf("Set either `credential_mrn` or %s, not both.", c.inlineNames()))
+			diags.AddAttributeError(path.Root("credential_mrn"), "Conflicting Credentials", fmt.Sprintf("Set either `credential_mrn` or %s, not both.", c.inlineNames()))
 			break
 		}
 		if credentialIsSet(options[i]) && !options[i].IsUnknown() {
@@ -230,7 +233,7 @@ func (c integrationCredential) validate(ctx context.Context, config attributeGet
 		}
 	}
 	if !counts(ref) && len(known) > 1 {
-		diags.AddAttributeError(known[1], "Conflicting Credentials", fmt.Sprintf("Set either `%s` or `%s`, not both.", known[0], known[1]))
+		diags.AddAttributeError(path.Root("credential_mrn"), "Conflicting Credentials", fmt.Sprintf("Set either `%s` or `%s`, not both.", known[0], known[1]))
 	}
 
 	if !planning && ref.IsUnknown() {
@@ -287,7 +290,7 @@ func (c integrationCredential) modifyPlan(ctx context.Context, client *ExtendedG
 		secret, diags := c.changedSecret(ctx, req.Plan, nil)
 		resp.Diagnostics.Append(diags...)
 		if secret != nil {
-			resp.Diagnostics.AddAttributeWarning(*secret, "Stored Credential Recommended",
+			resp.Diagnostics.AddAttributeWarning(path.Root("credential_mrn"), "Stored Credential Recommended",
 				fmt.Sprintf("Instead of `%s`, you can create a %s and set `credential_mrn` to its `mrn`. "+
 					"Several integrations can share a stored credential, and you can change it in one place.", secret, c.resourceNames()))
 		}
@@ -329,7 +332,7 @@ func (c integrationCredential) modifyPlan(ctx context.Context, client *ExtendedG
 	case !credentialIsSet(ref) && secret != nil:
 		// This is only a hint, so a failed lookup doesn't matter.
 		if inUse, err := credentialInUse(ctx, client, mrn.ValueString()); err == nil && inUse != "" {
-			resp.Diagnostics.AddAttributeWarning(*secret, "Stored Credential Recommended",
+			resp.Diagnostics.AddAttributeWarning(path.Root("credential_mrn"), "Stored Credential Recommended",
 				fmt.Sprintf("The integration uses the stored credential %s, and this change writes `%s` into it. "+
 					"If that credential is managed elsewhere, for example by a %s, set `credential_mrn` instead. "+
 					"Mondoo can switch this integration to `credential_mrn` in place.", inUse, secret, c.resourceNames()))

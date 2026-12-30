@@ -309,12 +309,47 @@ func (p *planRecorder) take() []string {
 
 type recordingServer struct {
 	tfprotov6.ProviderServer
+	t        *testing.T
 	recorder *planRecorder
+}
+
+func (s recordingServer) ValidateResourceConfig(ctx context.Context, req *tfprotov6.ValidateResourceConfigRequest) (*tfprotov6.ValidateResourceConfigResponse, error) {
+	resp, err := s.ProviderServer.ValidateResourceConfig(ctx, req)
+	if resp != nil {
+		s.checkNoSecrets(req.TypeName, resp.Diagnostics)
+	}
+	return resp, err
+}
+
+// checkNoSecrets fails the test if a message points at an inline secret, or at
+// an object that has one. Terraform prints the source of what a message points
+// at, also if it is sensitive.
+func (s recordingServer) checkNoSecrets(typeName string, diags []*tfprotov6.Diagnostic) {
+	for _, tc := range integrationCredentialCases() {
+		if tc.address() != typeName+".test" {
+			continue
+		}
+		for _, d := range diags {
+			var names []string
+			for _, step := range d.Attribute.Steps() {
+				names = append(names, fmt.Sprint(step))
+			}
+			at := strings.Join(names, ".")
+			for _, option := range tc.credential.inline {
+				for _, secret := range option.secrets {
+					if at != "" && strings.HasPrefix(secret.String()+".", at+".") {
+						s.t.Errorf("%s: %q points at %s, so Terraform prints the secret", tc.name, d.Summary, at)
+					}
+				}
+			}
+		}
+	}
 }
 
 func (s recordingServer) PlanResourceChange(ctx context.Context, req *tfprotov6.PlanResourceChangeRequest) (*tfprotov6.PlanResourceChangeResponse, error) {
 	resp, err := s.ProviderServer.PlanResourceChange(ctx, req)
 	if resp != nil {
+		s.checkNoSecrets(req.TypeName, resp.Diagnostics)
 		s.recorder.mu.Lock()
 		defer s.recorder.mu.Unlock()
 		for _, d := range resp.Diagnostics {
@@ -342,7 +377,7 @@ func newFakeIntegrationAPI(t *testing.T) (*fakeIntegrationAPI, *planRecorder, ma
 	return api, recorder, map[string]func() (tfprotov6.ProviderServer, error){
 		"mondoo": func() (tfprotov6.ProviderServer, error) {
 			server, err := newServer()
-			return recordingServer{server, recorder}, err
+			return recordingServer{server, t, recorder}, err
 		},
 	}
 }
@@ -701,6 +736,7 @@ func TestIntegrationCredentialValidation(t *testing.T) {
 			"both, unknown reference":    {Config: credential + tc.integration(ref, secret), ExpectError: regexp.MustCompile(either)},
 			"both, unknown secret":       {Config: credential + tc.integration(knownRef, unknownSecret), ExpectError: regexp.MustCompile(either)},
 			"empty reference and secret": {Config: tc.integration(tc.owned, `credential_mrn = ""`, secret)},
+			"empty reference":            {Config: tc.integration(tc.owned, `credential_mrn = ""`), ExpectError: regexp.MustCompile(`Missing Credential`)},
 		}
 		for _, o := range tc.credential.owned {
 			if o.required {
