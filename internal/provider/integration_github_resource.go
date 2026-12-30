@@ -44,7 +44,7 @@ type integrationGithubResourceModel struct {
 	Mrn  types.String `tfsdk:"mrn"`
 	Name types.String `tfsdk:"name"`
 
-	// force replacement on next apply to refresh credentials
+	// any change to this value replaces the integration
 	ForceReplace types.Bool `tfsdk:"force_replace"`
 
 	Owner      types.String `tfsdk:"owner"`
@@ -54,6 +54,12 @@ type integrationGithubResourceModel struct {
 	RepositoryDenyList  types.List `tfsdk:"repository_deny_list"`
 
 	Discovery *integrationGithubDiscoveryModel `tfsdk:"discovery"`
+
+	// Scans. Unset in the configuration means Terraform does not manage them:
+	// an update sends back what the integration has stored.
+	EnableCodeScan   types.Bool `tfsdk:"enable_code_scan"`
+	EnableSecretScan types.Bool `tfsdk:"enable_secret_scan"`
+	EnableVulnScan   types.Bool `tfsdk:"enable_vuln_scan"`
 
 	// credentials
 	Credential *integrationGithubCredentialModel `tfsdk:"credentials"`
@@ -106,7 +112,43 @@ func (m integrationGithubResourceModel) GetConfigurationOptions() *mondoov1.Gith
 	opts.ReposAllowList = &listAllow
 	opts.ReposDenyList = &listDeny
 
+	// Always sent: the API may take an omitted value as false.
+	opts.EnableCodeScan = mondoov1.NewBooleanPtr(mondoov1.Boolean(m.EnableCodeScan.ValueBool()))
+	opts.EnableSecretScan = mondoov1.NewBooleanPtr(mondoov1.Boolean(m.EnableSecretScan.ValueBool()))
+	opts.EnableVulnScan = mondoov1.NewBooleanPtr(mondoov1.Boolean(m.EnableVulnScan.ValueBool()))
+
 	return opts
+}
+
+// githubScanSettings is what this resource reads back. It is a query of its own
+// so that it asks for nothing but these fields, and so that they do not join the
+// query every integration resource runs.
+type githubScanSettings struct {
+	EnableCodeScan   bool
+	EnableSecretScan bool
+	EnableVulnScan   bool
+}
+
+func (c *ExtendedGqlClient) getGithubScanSettings(ctx context.Context, mrn string) (githubScanSettings, error) {
+	var q struct {
+		ClientIntegration struct {
+			Integration struct {
+				ConfigurationOptions struct {
+					Github githubScanSettings `graphql:"... on GithubConfigurationOptions"`
+				} `graphql:"configurationOptions"`
+			}
+		} `graphql:"clientIntegration(input: {mrn: $mrn})"`
+	}
+	if err := c.Query(ctx, &q, map[string]any{"mrn": mondoov1.String(mrn)}); err != nil {
+		return githubScanSettings{}, err
+	}
+	return q.ClientIntegration.Integration.ConfigurationOptions.Github, nil
+}
+
+func (m *integrationGithubResourceModel) setScanSettings(s githubScanSettings) {
+	m.EnableCodeScan = types.BoolValue(s.EnableCodeScan)
+	m.EnableSecretScan = types.BoolValue(s.EnableSecretScan)
+	m.EnableVulnScan = types.BoolValue(s.EnableVulnScan)
 }
 
 func (r *integrationGithubResource) Metadata(ctx context.Context, req resource.MetadataRequest, resp *resource.MetadataResponse) {
@@ -114,6 +156,18 @@ func (r *integrationGithubResource) Metadata(ctx context.Context, req resource.M
 }
 
 func (r *integrationGithubResource) Schema(ctx context.Context, req resource.SchemaRequest, resp *resource.SchemaResponse) {
+	// Computed without a default: a default would turn off a scan that was
+	// enabled outside Terraform. UseNonNullStateForUnknown, so that a null
+	// value in state is filled in instead of being planned as staying null.
+	scanAttribute := func(desc string) schema.BoolAttribute {
+		return schema.BoolAttribute{
+			MarkdownDescription: desc + " If unset, a new integration, including one made by `force_replace`, " +
+				"has this scan turned off, and updates keep the integration's current setting.",
+			Optional:      true,
+			Computed:      true,
+			PlanModifiers: []planmodifier.Bool{boolplanmodifier.UseNonNullStateForUnknown()},
+		}
+	}
 	resp.Schema = schema.Schema{
 		MarkdownDescription: `Continuously scan GitHub organizations and repositories for misconfigurations.` + " " + orgScopedIntegrationDescription,
 		Attributes: map[string]schema.Attribute{
@@ -134,10 +188,12 @@ func (r *integrationGithubResource) Schema(ctx context.Context, req resource.Sch
 				},
 			},
 			"force_replace": schema.BoolAttribute{
-				MarkdownDescription: "Set to true to force replacement on next apply, useful to refresh credentials when the current value cannot be read.",
-				Optional:            true,
-				Computed:            true,
-				Default:             booldefault.StaticBool(false),
+				MarkdownDescription: "Set to true to force replacement on next apply. Any change to this value, including back to `false`, " +
+					"creates a new integration, where scans enabled outside Terraform are off unless set here. " +
+					"Rotating the token does not need it: a new token is applied in place.",
+				Optional: true,
+				Computed: true,
+				Default:  booldefault.StaticBool(false),
 				PlanModifiers: []planmodifier.Bool{
 					boolplanmodifier.RequiresReplace(),
 				},
@@ -185,6 +241,9 @@ func (r *integrationGithubResource) Schema(ctx context.Context, req resource.Sch
 					},
 				},
 			},
+			"enable_code_scan":   scanAttribute("Scan the repository source for code issues (SAST)."),
+			"enable_secret_scan": scanAttribute("Detect secrets in the repositories."),
+			"enable_vuln_scan":   scanAttribute("Scan the repositories' dependencies for vulnerabilities (SCA)."),
 			"credentials": schema.SingleNestedAttribute{
 				Required: true,
 				Attributes: map[string]schema.Attribute{
@@ -243,6 +302,13 @@ func (r *integrationGithubResource) Create(ctx context.Context, req resource.Cre
 	}
 	ctx = tflog.SetField(ctx, "scope_mrn", scopeMrn)
 
+	// An unset scan is unknown here. It is sent and stored as off.
+	data.setScanSettings(githubScanSettings{
+		EnableCodeScan:   data.EnableCodeScan.ValueBool(),
+		EnableSecretScan: data.EnableSecretScan.ValueBool(),
+		EnableVulnScan:   data.EnableVulnScan.ValueBool(),
+	})
+
 	// Do GraphQL request to API to create the resource.
 	tflog.Debug(ctx, "Creating integration")
 	integration, err := r.client.CreateScopedIntegration(ctx,
@@ -290,25 +356,69 @@ func (r *integrationGithubResource) Read(ctx context.Context, req resource.ReadR
 		return
 	}
 
-	// Read API call logic
+	// Only the scan settings are refreshed.
+	settings, err := r.client.getGithubScanSettings(ctx, data.Mrn.ValueString())
+	if isNotFoundError(err) {
+		resp.State.RemoveResource(ctx)
+		return
+	}
+	if err != nil {
+		resp.Diagnostics.AddError("Client Error", fmt.Sprintf("Unable to read GitHub integration. Got error: %s", err))
+		return
+	}
+	data.setScanSettings(settings)
+
+	// State from an import, or older than the attribute, has no force_replace.
+	// The plan defaults it to false, and null to false would replace.
+	if data.ForceReplace.IsNull() {
+		data.ForceReplace = types.BoolValue(false)
+	}
 
 	// Save updated data into Terraform state
 	resp.Diagnostics.Append(resp.State.Set(ctx, &data)...)
 }
 
 func (r *integrationGithubResource) Update(ctx context.Context, req resource.UpdateRequest, resp *resource.UpdateResponse) {
-	var data integrationGithubResourceModel
+	var data, config integrationGithubResourceModel
 
 	// Read Terraform plan data into the model
 	resp.Diagnostics.Append(req.Plan.Get(ctx, &data)...)
+	// The configuration tells which scans Terraform manages; the plan does not.
+	resp.Diagnostics.Append(req.Config.Get(ctx, &config)...)
 
 	if resp.Diagnostics.HasError() {
 		return
 	}
 
+	// An update replaces the whole configuration, so a scan that is not
+	// configured goes back as it is stored now, not as Terraform last saw it.
+	send := data
+	if config.EnableCodeScan.IsNull() || config.EnableSecretScan.IsNull() || config.EnableVulnScan.IsNull() {
+		stored, err := r.client.getGithubScanSettings(ctx, data.Mrn.ValueString())
+		if err != nil {
+			resp.Diagnostics.AddError("Client Error",
+				fmt.Sprintf("Unable to read GitHub integration before updating it. Got error: %s", err))
+			return
+		}
+		keep := func(configured types.Bool, planned, sent *types.Bool, current bool) {
+			if !configured.IsNull() {
+				return
+			}
+			*sent = types.BoolValue(current)
+			// A known planned value must be stored as planned; the next
+			// refresh picks up a change made since the plan.
+			if planned.IsUnknown() {
+				*planned = *sent
+			}
+		}
+		keep(config.EnableCodeScan, &data.EnableCodeScan, &send.EnableCodeScan, stored.EnableCodeScan)
+		keep(config.EnableSecretScan, &data.EnableSecretScan, &send.EnableSecretScan, stored.EnableSecretScan)
+		keep(config.EnableVulnScan, &data.EnableVulnScan, &send.EnableVulnScan, stored.EnableVulnScan)
+	}
+
 	// Do GraphQL request to API to update the resource.
 	opts := mondoov1.ClientIntegrationConfigurationInput{
-		GithubConfigurationOptions: data.GetConfigurationOptions(),
+		GithubConfigurationOptions: send.GetConfigurationOptions(),
 	}
 
 	_, err := r.client.UpdateIntegration(ctx,
@@ -361,6 +471,7 @@ func (r *integrationGithubResource) ImportState(ctx context.Context, req resourc
 
 	model := integrationGithubResourceModel{
 		Mrn:                 types.StringValue(integration.Mrn),
+		ForceReplace:        types.BoolValue(false),
 		Name:                types.StringValue(integration.Name),
 		Owner:               types.StringValue(integration.ConfigurationOptions.GithubConfigurationOptions.Owner),
 		Repository:          types.StringValue(integration.ConfigurationOptions.GithubConfigurationOptions.Repository),
@@ -380,5 +491,13 @@ func (r *integrationGithubResource) ImportState(ctx context.Context, req resourc
 	}
 
 	model.OrgID, model.SpaceID = integrationScope(*integration)
-	resp.State.Set(ctx, &model)
+
+	settings, err := r.client.getGithubScanSettings(ctx, integration.Mrn)
+	if err != nil {
+		resp.Diagnostics.AddError("Client Error", fmt.Sprintf("Unable to get integration. Got error: %s", err))
+		return
+	}
+	model.setScanSettings(settings)
+
+	resp.Diagnostics.Append(resp.State.Set(ctx, &model)...)
 }
