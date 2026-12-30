@@ -41,6 +41,12 @@ resource "mondoo_integration_github" "gh_integration" {
     k8s_manifests = true
   }
 
+  # scans to run on the repositories. A scan you leave out is off on a new
+  # integration and keeps its current setting on updates.
+  enable_code_scan   = true
+  enable_secret_scan = true
+  enable_vuln_scan   = true
+
   # To rotate credentials or explicitly refresh an unreadable token, uncomment on the next apply:
   # force_replace = true
 
@@ -62,6 +68,9 @@ resource "mondoo_integration_github" "gh_integration" {
 ### Optional
 
 - `discovery` (Attributes) (see [below for nested schema](#nestedatt--discovery))
+- `enable_code_scan` (Boolean) Scan the repository source for code issues (SAST). If unset, a new integration has this scan turned off, and updates keep the integration's current setting.
+- `enable_secret_scan` (Boolean) Detect secrets in the repositories. If unset, a new integration has this scan turned off, and updates keep the integration's current setting.
+- `enable_vuln_scan` (Boolean) Scan the repositories' dependencies for vulnerabilities (SCA). If unset, a new integration has this scan turned off, and updates keep the integration's current setting.
 - `force_replace` (Boolean) Set to true to force replacement on next apply, useful to refresh credentials when the current value cannot be read.
 - `org_id` (String) Mondoo organization identifier. Set this to create the integration in the organization. Conflicts with `space_id`.
 - `repository` (String) GitHub repository.

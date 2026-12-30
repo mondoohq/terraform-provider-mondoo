@@ -26,6 +26,12 @@ resource "mondoo_integration_github" "gh_integration" {
     k8s_manifests = true
   }
 
+  # scans to run on the repositories. A scan you leave out is off on a new
+  # integration and keeps its current setting on updates.
+  enable_code_scan   = true
+  enable_secret_scan = true
+  enable_vuln_scan   = true
+
   # To rotate credentials or explicitly refresh an unreadable token, uncomment on the next apply:
   # force_replace = true
 
