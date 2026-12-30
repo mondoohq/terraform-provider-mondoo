@@ -23,11 +23,16 @@ import (
 var _ resource.Resource = (*integrationJiraResource)(nil)
 var _ resource.ResourceWithImportState = (*integrationJiraResource)(nil)
 var _ resource.ResourceWithConfigValidators = (*integrationJiraResource)(nil)
+var _ resource.ResourceWithModifyPlan = (*integrationJiraResource)(nil)
 
-// ConfigValidators refuses auto-create on an organization integration, which
-// the server refuses too (planning#1632).
+// ConfigValidators also refuses auto-create on an organization integration,
+// which the server refuses too.
 func (r *integrationJiraResource) ConfigValidators(_ context.Context) []resource.ConfigValidator {
-	return []resource.ConfigValidator{newOrgAutoCreateValidator("auto_create")}
+	return []resource.ConfigValidator{integrationJiraCredential, newOrgAutoCreateValidator("auto_create")}
+}
+
+func (r *integrationJiraResource) ModifyPlan(ctx context.Context, req resource.ModifyPlanRequest, resp *resource.ModifyPlanResponse) {
+	integrationJiraCredential.modifyPlan(ctx, r.client, req, resp)
 }
 
 func NewIntegrationJiraResource() resource.Resource {
@@ -54,7 +59,8 @@ type integrationJiraResourceModel struct {
 	AutoClose      types.Bool   `tfsdk:"auto_close"`
 
 	// credentials
-	Credential *integrationJiraCredentialModel `tfsdk:"credentials"`
+	CredentialMrn types.String                    `tfsdk:"credential_mrn"`
+	Credential    *integrationJiraCredentialModel `tfsdk:"credentials"`
 }
 
 type integrationJiraCredentialModel struct {
@@ -69,10 +75,13 @@ func (m integrationJiraResourceModel) GetConfigurationOptions() *mondoov1.JiraCo
 	opts := &mondoov1.JiraConfigurationOptionsInput{
 		Host:             mondoov1.String(m.Host.ValueString()),
 		Email:            mondoov1.String(m.Email.ValueString()),
-		ApiToken:         mondoov1.NewStringPtr(mondoov1.String(m.Credential.Token.ValueString())),
+		CredentialMrn:    OptionalString(m.CredentialMrn),
 		DefaultProject:   mondoov1.String(m.DefaultProject.ValueString()),
 		AutoCreateCases:  mondoov1.NewBooleanPtr(mondoov1.Boolean(m.AutoCreate.ValueBool())),
 		AutoCloseTickets: mondoov1.NewBooleanPtr(mondoov1.Boolean(m.AutoClose.ValueBool())),
+	}
+	if m.Credential != nil {
+		opts.ApiToken = mondoov1.NewStringPtr(mondoov1.String(m.Credential.Token.ValueString()))
 	}
 
 	return opts
@@ -80,7 +89,7 @@ func (m integrationJiraResourceModel) GetConfigurationOptions() *mondoov1.JiraCo
 
 func (r *integrationJiraResource) Schema(ctx context.Context, req resource.SchemaRequest, resp *resource.SchemaResponse) {
 	resp.Schema = schema.Schema{
-		MarkdownDescription: `Integrate the Jira ticket system with Mondoo to automatically create and close Jira issues based on Mondoo findings.` + " " + orgTicketingIntegrationDescription,
+		MarkdownDescription: `Integrate the Jira ticket system with Mondoo to automatically create and close Jira issues based on Mondoo findings.` + " " + orgTicketingIntegrationDescription + integrationJiraCredential.description(),
 		Attributes: map[string]schema.Attribute{
 			"org_id": integrationOrgIDAttribute(),
 			"space_id": schema.StringAttribute{
@@ -106,8 +115,8 @@ func (r *integrationJiraResource) Schema(ctx context.Context, req resource.Schem
 				},
 			},
 			"host": schema.StringAttribute{
-				MarkdownDescription: "Jira host URL.",
-				Required:            true,
+				MarkdownDescription: "Jira host URL. Required unless `credential_mrn` is set.",
+				Optional:            true,
 				Validators: []validator.String{
 					stringvalidator.RegexMatches(
 						regexp.MustCompile(`^https?:\/\/[a-zA-Z0-9\-._~:\/?#[\]@!$&'()*+,;=%]+$`),
@@ -116,8 +125,8 @@ func (r *integrationJiraResource) Schema(ctx context.Context, req resource.Schem
 				},
 			},
 			"email": schema.StringAttribute{
-				MarkdownDescription: "Jira user email.",
-				Required:            true,
+				MarkdownDescription: "Jira user email. Required unless `credential_mrn` is set.",
+				Optional:            true,
 				Validators: []validator.String{
 					stringvalidator.RegexMatches(
 						regexp.MustCompile(`^[a-zA-Z0-9._%+-]+@[a-zA-Z0-9.-]+\.[a-zA-Z]{2,}$`),
@@ -137,8 +146,10 @@ func (r *integrationJiraResource) Schema(ctx context.Context, req resource.Schem
 				MarkdownDescription: "Automatically close Jira issues for resolved Mondoo findings.",
 				Optional:            true,
 			},
+			"credential_mrn": integrationJiraCredential.attribute(),
 			"credentials": schema.SingleNestedAttribute{
-				Required: true,
+				MarkdownDescription: "Inline secret. Set either this or `credential_mrn`.",
+				Optional:            true,
 				Attributes: map[string]schema.Attribute{
 					"token": schema.StringAttribute{
 						MarkdownDescription: "Jira API token.",

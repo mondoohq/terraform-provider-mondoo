@@ -22,6 +22,8 @@ import (
 // Ensure provider defined types fully satisfy framework interfaces.
 var _ resource.Resource = (*integrationSentinelOneResource)(nil)
 var _ resource.ResourceWithImportState = (*integrationSentinelOneResource)(nil)
+var _ resource.ResourceWithConfigValidators = (*integrationSentinelOneResource)(nil)
+var _ resource.ResourceWithModifyPlan = (*integrationSentinelOneResource)(nil)
 
 func NewIntegrationSentinelOneResource() resource.Resource {
 	return &integrationSentinelOneResource{}
@@ -41,9 +43,10 @@ type integrationSentinelOneResourceModel struct {
 	Name types.String `tfsdk:"name"`
 
 	// SentinelOne options
-	Host       types.String                          `tfsdk:"host"`
-	Account    types.String                          `tfsdk:"account"`
-	Credential integrationSentinelOneCredentialModel `tfsdk:"credentials"`
+	Host          types.String                           `tfsdk:"host"`
+	Account       types.String                           `tfsdk:"account"`
+	CredentialMrn types.String                           `tfsdk:"credential_mrn"`
+	Credential    *integrationSentinelOneCredentialModel `tfsdk:"credentials"`
 }
 
 type integrationSentinelOneCredentialModel struct {
@@ -54,8 +57,12 @@ type integrationSentinelOneCredentialModel struct {
 func (m integrationSentinelOneResourceModel) GetConfigurationOptions() *mondoov1.SentinelOneConfigurationOptionsInput {
 	// SentinelOne options
 	opts := &mondoov1.SentinelOneConfigurationOptionsInput{
-		Host:    mondoov1.String(m.Host.ValueString()),
-		Account: mondoov1.String(m.Account.ValueString()),
+		Host:          mondoov1.String(m.Host.ValueString()),
+		Account:       mondoov1.String(m.Account.ValueString()),
+		CredentialMrn: OptionalString(m.CredentialMrn),
+	}
+	if m.Credential == nil {
+		return opts
 	}
 
 	if certificate := m.Credential.Certificate.ValueString(); certificate != "" {
@@ -75,7 +82,8 @@ func (r *integrationSentinelOneResource) Metadata(_ context.Context, req resourc
 
 func (r *integrationSentinelOneResource) Schema(_ context.Context, _ resource.SchemaRequest, resp *resource.SchemaResponse) {
 	resp.Schema = schema.Schema{
-		MarkdownDescription: `SentinelOne integration.` + " " + orgScopedIntegrationDescription,
+		MarkdownDescription: `SentinelOne integration.` + " " + orgScopedIntegrationDescription + integrationSentinelOneCredential.description() +
+			"\n\nMoving from `credentials.certificate` to `credential_mrn` always replaces the integration.",
 		Attributes: map[string]schema.Attribute{
 			"org_id":   integrationOrgIDAttribute(),
 			"space_id": integrationSpaceIDAttribute(),
@@ -95,8 +103,8 @@ func (r *integrationSentinelOneResource) Schema(_ context.Context, _ resource.Sc
 			},
 			// SentinelOne options
 			"host": schema.StringAttribute{
-				MarkdownDescription: "The host of the SentinelOne integration. Must include URL scheme, e.g., https://domain.sentinelone.net.",
-				Required:            true,
+				MarkdownDescription: "The host of the SentinelOne integration. Must include URL scheme, e.g., https://domain.sentinelone.net. Required unless `credential_mrn` is set.",
+				Optional:            true,
 				Validators: []validator.String{
 					stringvalidator.RegexMatches(regexp.MustCompile("^https?://"), "must include URL scheme (http:// or https://)"),
 				},
@@ -105,9 +113,10 @@ func (r *integrationSentinelOneResource) Schema(_ context.Context, _ resource.Sc
 				MarkdownDescription: "The account ID of the SentinelOne integration.",
 				Required:            true,
 			},
+			"credential_mrn": integrationSentinelOneCredential.attribute(),
 			"credentials": schema.SingleNestedAttribute{
-				Required:            true,
-				MarkdownDescription: "Credentials require one of certificate or client secret to be provided.",
+				Optional:            true,
+				MarkdownDescription: "Credentials require one of certificate or client secret to be provided. Set either this or `credential_mrn`.",
 				Attributes: map[string]schema.Attribute{
 					"certificate": schema.StringAttribute{
 						MarkdownDescription: "The certificate for the SentinelOne integration. Only accepted on an integration that was created with a certificate: an integration created with `client_secret` can't switch to a certificate.",
@@ -123,6 +132,14 @@ func (r *integrationSentinelOneResource) Schema(_ context.Context, _ resource.Sc
 			},
 		},
 	}
+}
+
+func (r *integrationSentinelOneResource) ConfigValidators(_ context.Context) []resource.ConfigValidator {
+	return []resource.ConfigValidator{integrationSentinelOneCredential}
+}
+
+func (r *integrationSentinelOneResource) ModifyPlan(ctx context.Context, req resource.ModifyPlanRequest, resp *resource.ModifyPlanResponse) {
+	integrationSentinelOneCredential.modifyPlan(ctx, r.client, req, resp)
 }
 
 func (r *integrationSentinelOneResource) Configure(_ context.Context, req resource.ConfigureRequest, resp *resource.ConfigureResponse) {
@@ -298,7 +315,7 @@ func (r *integrationSentinelOneResource) ImportState(ctx context.Context, req re
 		// SentinelOne options
 		Host:    types.StringValue(integration.ConfigurationOptions.SentinelOneConfigurationOptions.Host),
 		Account: types.StringValue(integration.ConfigurationOptions.SentinelOneConfigurationOptions.Account),
-		Credential: integrationSentinelOneCredentialModel{
+		Credential: &integrationSentinelOneCredentialModel{
 			Certificate:  types.StringPointerValue(nil),
 			ClientSecret: types.StringPointerValue(nil),
 		},

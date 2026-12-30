@@ -8,7 +8,6 @@ import (
 	"fmt"
 
 	"github.com/hashicorp/terraform-plugin-framework-validators/listvalidator"
-	"github.com/hashicorp/terraform-plugin-framework-validators/resourcevalidator"
 	"github.com/hashicorp/terraform-plugin-framework-validators/stringvalidator"
 	"github.com/hashicorp/terraform-plugin-framework/path"
 	"github.com/hashicorp/terraform-plugin-framework/resource"
@@ -25,6 +24,7 @@ import (
 var _ resource.Resource = (*integrationAzureResource)(nil)
 var _ resource.ResourceWithImportState = (*integrationAzureResource)(nil)
 var _ resource.ResourceWithConfigValidators = (*integrationAzureResource)(nil)
+var _ resource.ResourceWithModifyPlan = (*integrationAzureResource)(nil)
 
 func NewIntegrationAzureResource() resource.Resource {
 	return &integrationAzureResource{}
@@ -53,8 +53,10 @@ type integrationAzureResourceModel struct {
 	WifSubject   types.String `tfsdk:"wif_subject"`
 	WifIssuerUrl types.String `tfsdk:"wif_issuer_url"`
 
-	// credentials — certificate mode (nil when use_wif=true)
+	// credentials — certificate mode (nil when use_wif=true or with a stored credential)
 	Credential *integrationAzureCredentialModel `tfsdk:"credentials"`
+
+	CredentialMrn types.String `tfsdk:"credential_mrn"`
 }
 
 type integrationAzureCredentialModel struct {
@@ -65,20 +67,17 @@ func (r *integrationAzureResource) Metadata(ctx context.Context, req resource.Me
 	resp.TypeName = req.ProviderTypeName + "_integration_azure"
 }
 
-// ConfigValidators enforces the mutual exclusion between use_wif and credentials.
-// Exactly one of the two must be configured.
 func (r *integrationAzureResource) ConfigValidators(_ context.Context) []resource.ConfigValidator {
-	return []resource.ConfigValidator{
-		resourcevalidator.ExactlyOneOf(
-			path.MatchRoot("use_wif"),
-			path.MatchRoot("credentials"),
-		),
-	}
+	return []resource.ConfigValidator{integrationAzureCredential}
+}
+
+func (r *integrationAzureResource) ModifyPlan(ctx context.Context, req resource.ModifyPlanRequest, resp *resource.ModifyPlanResponse) {
+	integrationAzureCredential.modifyPlan(ctx, r.client, req, resp)
 }
 
 func (r *integrationAzureResource) Schema(ctx context.Context, req resource.SchemaRequest, resp *resource.SchemaResponse) {
 	resp.Schema = schema.Schema{
-		MarkdownDescription: `Continuously scan Microsoft Azure subscriptions and resources for misconfigurations and vulnerabilities. To learn more, read the [Mondoo documentation](https://mondoo.com/docs/platform/infra/cloud/azure/azure-integration-scan-subscription/).` + " " + orgScopedIntegrationDescription,
+		MarkdownDescription: `Continuously scan Microsoft Azure subscriptions and resources for misconfigurations and vulnerabilities. To learn more, read the [Mondoo documentation](https://mondoo.com/docs/platform/infra/cloud/azure/azure-integration-scan-subscription/).` + " " + orgScopedIntegrationDescription + integrationAzureCredential.description(),
 		Attributes: map[string]schema.Attribute{
 			"org_id":   integrationOrgIDAttribute(),
 			"space_id": integrationSpaceIDAttribute(),
@@ -97,12 +96,12 @@ func (r *integrationAzureResource) Schema(ctx context.Context, req resource.Sche
 				},
 			},
 			"client_id": schema.StringAttribute{
-				MarkdownDescription: "Azure client ID.",
-				Required:            true,
+				MarkdownDescription: "Azure client ID. Required unless `credential_mrn` is set.",
+				Optional:            true,
 			},
 			"tenant_id": schema.StringAttribute{
-				MarkdownDescription: "Azure tenant ID.",
-				Required:            true,
+				MarkdownDescription: "Azure tenant ID. Required unless `credential_mrn` is set.",
+				Optional:            true,
 			},
 			"scan_vms": schema.BoolAttribute{
 				MarkdownDescription: "Scan VMs.",
@@ -131,7 +130,7 @@ func (r *integrationAzureResource) Schema(ctx context.Context, req resource.Sche
 				},
 			},
 			"use_wif": schema.BoolAttribute{
-				MarkdownDescription: "Use Workload Identity Federation (keyless) instead of a certificate. Mutually exclusive with `credentials`.",
+				MarkdownDescription: "Use Workload Identity Federation (keyless) instead of a certificate. Mutually exclusive with `credentials` and `credential_mrn`.",
 				Optional:            true,
 			},
 			"wif_subject": schema.StringAttribute{
@@ -148,8 +147,9 @@ func (r *integrationAzureResource) Schema(ctx context.Context, req resource.Sche
 					stringplanmodifier.UseStateForUnknown(),
 				},
 			},
+			"credential_mrn": integrationAzureCredential.attribute(),
 			"credentials": schema.SingleNestedAttribute{
-				MarkdownDescription: "Certificate credentials for Azure integration. Mutually exclusive with `use_wif`.",
+				MarkdownDescription: "Certificate credentials for Azure integration. Mutually exclusive with `use_wif` and `credential_mrn`.",
 				Optional:            true,
 				Attributes: map[string]schema.Attribute{
 					"pem_file": schema.StringAttribute{
@@ -220,21 +220,19 @@ func (r *integrationAzureResource) Create(ctx context.Context, req resource.Crea
 		return
 	}
 
-	// Build Azure configuration options — WIF mode or certificate mode.
+	// Build Azure configuration options — WIF mode, certificate mode or a stored credential.
 	azureOpts := &mondoov1.AzureConfigurationOptionsInput{
 		TenantId:               mondoov1.String(data.TenantId.ValueString()),
 		ClientId:               mondoov1.String(data.ClientId.ValueString()),
 		SubscriptionsWhitelist: &listAllow,
 		SubscriptionsBlacklist: &listDeny,
 		ScanVms:                mondoov1.NewBooleanPtr(mondoov1.Boolean(data.ScanVms.ValueBool())),
+		CredentialMrn:          OptionalString(data.CredentialMrn),
 	}
 	if data.UseWif.ValueBool() {
 		azureOpts.UseWif = mondoov1.NewBooleanPtr(mondoov1.Boolean(true))
 	} else if data.Credential != nil {
 		azureOpts.Certificate = mondoov1.NewStringPtr(mondoov1.String(data.Credential.PEMFile.ValueString()))
-	} else {
-		resp.Diagnostics.AddError("Missing Azure credentials", "Set use_wif = true or provide a credentials block with pem_file.")
-		return
 	}
 
 	tflog.Debug(ctx, "Creating integration")
@@ -355,21 +353,19 @@ func (r *integrationAzureResource) Update(ctx context.Context, req resource.Upda
 		return
 	}
 
-	// Build Azure configuration options — WIF mode or certificate mode.
+	// Build Azure configuration options — WIF mode, certificate mode or a stored credential.
 	azureOpts := &mondoov1.AzureConfigurationOptionsInput{
 		TenantId:               mondoov1.String(data.TenantId.ValueString()),
 		ClientId:               mondoov1.String(data.ClientId.ValueString()),
 		SubscriptionsWhitelist: &listAllow,
 		SubscriptionsBlacklist: &listDeny,
 		ScanVms:                mondoov1.NewBooleanPtr(mondoov1.Boolean(data.ScanVms.ValueBool())),
+		CredentialMrn:          OptionalString(data.CredentialMrn),
 	}
 	if data.UseWif.ValueBool() {
 		azureOpts.UseWif = mondoov1.NewBooleanPtr(mondoov1.Boolean(true))
 	} else if data.Credential != nil {
 		azureOpts.Certificate = mondoov1.NewStringPtr(mondoov1.String(data.Credential.PEMFile.ValueString()))
-	} else {
-		resp.Diagnostics.AddError("Missing Azure credentials", "Set use_wif = true or provide a credentials block with pem_file.")
-		return
 	}
 
 	opts := mondoov1.ClientIntegrationConfigurationInput{
@@ -438,7 +434,7 @@ func (r *integrationAzureResource) ImportState(ctx context.Context, req resource
 	}
 
 	// Detect the auth mode from the API response so the imported state satisfies
-	// the ExactlyOneOf(use_wif, credentials) validator and matches the user's config.
+	// the check for exactly one of them and matches the user's config.
 	if azureOpts.WifSubject != "" {
 		model.UseWif = types.BoolValue(true)
 		model.Credential = nil

@@ -10,21 +10,21 @@ variable "client_secret" {
   sensitive   = true
 }
 
-variable "cloud" {
-  description = "The Falcon Cloud to connect"
-  type        = string
-}
-
 provider "mondoo" {
   space = "hungry-poet-123456"
 }
 
-# Set up the CrowdStrike integration
-resource "mondoo_integration_crowdstrike" "crowdstrike_integration" {
-  name          = "CrowdStrike Integration"
+# Store the Falcon API client in Mondoo
+resource "mondoo_credential_crowdstrike" "example" {
+  name          = "Falcon API client"
   client_id     = var.client_id
   client_secret = var.client_secret
-  cloud         = var.cloud
+}
+
+# Set up the CrowdStrike integration
+resource "mondoo_integration_crowdstrike" "crowdstrike_integration" {
+  name           = "CrowdStrike Integration"
+  credential_mrn = mondoo_credential_crowdstrike.example.mrn
 
   # Optional: also import Falcon alerts and quarantined files (needs the
   # Alerts: Read and Quarantined Files: Read API scopes). Spotlight

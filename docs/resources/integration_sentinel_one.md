@@ -4,17 +4,26 @@ page_title: "mondoo_integration_sentinel_one Resource - terraform-provider-mondo
 subcategory: ""
 description: |-
   SentinelOne integration. Create it in a Mondoo organization (org_id), whose asset routing rules place the assets into spaces, or in a space (space_id).
+  We recommend a stored credential (credential_mrn) over an inline secret (credentials): several integrations can share it, and you can change it in one place.
+  Moving an existing integration from credentials to credential_mrn updates it in place if Mondoo already keeps the inline secret as a stored credential, which is the case for newer integrations. Otherwise it replaces the integration. The plan shows which. After an update in place, the credential that Mondoo made from the inline secret is still there, but unused. To go back from credential_mrn to credentials, you have to recreate the integration, for example with terraform taint.
+  Moving from credentials.certificate to credential_mrn always replaces the integration.
 ---
 
 # mondoo_integration_sentinel_one (Resource)
 
 SentinelOne integration. Create it in a Mondoo organization (`org_id`), whose asset routing rules place the assets into spaces, or in a space (`space_id`).
 
+We recommend a stored credential (`credential_mrn`) over an inline secret (`credentials`): several integrations can share it, and you can change it in one place.
+
+Moving an existing integration from `credentials` to `credential_mrn` updates it in place if Mondoo already keeps the inline secret as a stored credential, which is the case for newer integrations. Otherwise it replaces the integration. The plan shows which. After an update in place, the credential that Mondoo made from the inline secret is still there, but unused. To go back from `credential_mrn` to `credentials`, you have to recreate the integration, for example with `terraform taint`.
+
+Moving from `credentials.certificate` to `credential_mrn` always replaces the integration.
+
 ## Example Usage
 
 ```terraform
-variable "client_secret" {
-  description = "The SentinelOne client secret"
+variable "api_token" {
+  description = "API token of a SentinelOne service user"
   type        = string
   sensitive   = true
 }
@@ -23,15 +32,18 @@ provider "mondoo" {
   space = "hungry-poet-123456"
 }
 
+# Store the SentinelOne API token in Mondoo
+resource "mondoo_credential_sentinelone" "example" {
+  name      = "SentinelOne API token"
+  host      = "https://domain.sentinelone.net"
+  api_token = var.api_token
+}
+
 # Set up the SentinelOne integration
 resource "mondoo_integration_sentinel_one" "example" {
-  name    = "SentinelOne Integration"
-  host    = "https://domain.sentinelone.net"
-  account = "Your Account"
-
-  credentials = {
-    client_secret = var.client_secret
-  }
+  name           = "SentinelOne Integration"
+  account        = "Your Account"
+  credential_mrn = mondoo_credential_sentinelone.example.mrn
 }
 ```
 
@@ -41,12 +53,13 @@ resource "mondoo_integration_sentinel_one" "example" {
 ### Required
 
 - `account` (String) The account ID of the SentinelOne integration.
-- `credentials` (Attributes) Credentials require one of certificate or client secret to be provided. (see [below for nested schema](#nestedatt--credentials))
-- `host` (String) The host of the SentinelOne integration. Must include URL scheme, e.g., https://domain.sentinelone.net.
 - `name` (String) Name of the integration.
 
 ### Optional
 
+- `credential_mrn` (String) MRN of the stored credential to authenticate with: the `mrn` of a `mondoo_credential_sentinelone`. It has to belong to exactly the same organization or space as the integration: a credential of the organization doesn't work for an integration in one of its spaces. Set either this or `credentials`. Leave out `host`, which the credential has its own value for.
+- `credentials` (Attributes) Credentials require one of certificate or client secret to be provided. Set either this or `credential_mrn`. (see [below for nested schema](#nestedatt--credentials))
+- `host` (String) The host of the SentinelOne integration. Must include URL scheme, e.g., https://domain.sentinelone.net. Required unless `credential_mrn` is set.
 - `org_id` (String) Mondoo organization identifier. Set this to create the integration in the organization. Conflicts with `space_id`.
 - `space_id` (String) Mondoo space identifier. If neither `space_id` nor `org_id` is set, the provider space is used.
 

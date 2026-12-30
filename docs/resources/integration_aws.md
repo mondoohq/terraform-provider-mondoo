@@ -4,11 +4,17 @@ page_title: "mondoo_integration_aws Resource - terraform-provider-mondoo"
 subcategory: ""
 description: |-
   Continuously scan AWS accounts for misconfigurations and vulnerabilities. Create it in a Mondoo organization (org_id), whose asset routing rules place the assets into spaces, or in a space (space_id).
+  We recommend a stored credential (credential_mrn) over an inline secret (credentials.key): several integrations can share it, and you can change it in one place.
+  Moving an existing integration from credentials.key to credential_mrn updates it in place if Mondoo already keeps the inline secret as a stored credential, which is the case for newer integrations. Otherwise it replaces the integration. The plan shows which. After an update in place, the credential that Mondoo made from the inline secret is still there, but unused. Moving from credentials.role or credentials.wif to credential_mrn always replaces the integration. To go back from credential_mrn to credentials, you have to recreate the integration, for example with terraform taint.
 ---
 
 # mondoo_integration_aws (Resource)
 
 Continuously scan AWS accounts for misconfigurations and vulnerabilities. Create it in a Mondoo organization (`org_id`), whose asset routing rules place the assets into spaces, or in a space (`space_id`).
+
+We recommend a stored credential (`credential_mrn`) over an inline secret (`credentials.key`): several integrations can share it, and you can change it in one place.
+
+Moving an existing integration from `credentials.key` to `credential_mrn` updates it in place if Mondoo already keeps the inline secret as a stored credential, which is the case for newer integrations. Otherwise it replaces the integration. The plan shows which. After an update in place, the credential that Mondoo made from the inline secret is still there, but unused. Moving from `credentials.role` or `credentials.wif` to `credential_mrn` always replaces the integration. To go back from `credential_mrn` to `credentials`, you have to recreate the integration, for example with `terraform taint`.
 
 ## Example Usage
 
@@ -29,16 +35,17 @@ provider "mondoo" {
   space = "hungry-poet-123456"
 }
 
+# Store the AWS access key in Mondoo
+resource "mondoo_credential_aws" "example" {
+  name              = "AWS access key"
+  access_key_id     = var.aws_access_key
+  secret_access_key = var.aws_secret_key
+}
+
 # Set up the AWS integration
 resource "mondoo_integration_aws" "name" {
-  name = "AWS Integration"
-
-  credentials = {
-    key = {
-      access_key = var.aws_access_key
-      secret_key = var.aws_secret_key
-    }
-  }
+  name           = "AWS Integration"
+  credential_mrn = mondoo_credential_aws.example.mrn
 }
 ```
 
@@ -47,11 +54,12 @@ resource "mondoo_integration_aws" "name" {
 
 ### Required
 
-- `credentials` (Attributes) Credentials for the AWS integration. Exactly one of `role`, `key`, or `wif` must be configured. (see [below for nested schema](#nestedatt--credentials))
 - `name` (String) Name of the integration.
 
 ### Optional
 
+- `credential_mrn` (String) MRN of the stored credential to authenticate with: the `mrn` of a `mondoo_credential_aws`. It has to belong to exactly the same organization or space as the integration: a credential of the organization doesn't work for an integration in one of its spaces. Set either this or `credentials`.
+- `credentials` (Attributes) Credentials for the AWS integration. Exactly one of `role`, `key`, or `wif` must be configured. Set either this or `credential_mrn`. (see [below for nested schema](#nestedatt--credentials))
 - `org_id` (String) Mondoo organization identifier. Set this to create the integration in the organization. Conflicts with `space_id`.
 - `space_id` (String) Mondoo space identifier. If neither `space_id` nor `org_id` is set, the provider space is used.
 

@@ -43,11 +43,15 @@ provider "mondoo" {
   space = "hungry-poet-123456"
 }
 
+# Store the service account key in Mondoo
+resource "mondoo_credential_gcp_service_account" "example" {
+  name             = "Google Cloud service account key"
+  credentials_json = base64decode(google_service_account_key.mykey.private_key)
+}
+
 # Set up the GCP integration
 resource "mondoo_integration_gcp" "name" {
-  name       = "GCP ${data.google_project.project.name}"
-  project_id = data.google_project.project.project_id
-  credentials = {
-    private_key = base64decode(google_service_account_key.mykey.private_key)
-  }
+  name           = "GCP ${data.google_project.project.name}"
+  project_id     = data.google_project.project.project_id
+  credential_mrn = mondoo_credential_gcp_service_account.example.mrn
 }

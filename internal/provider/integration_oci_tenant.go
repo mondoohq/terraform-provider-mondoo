@@ -21,6 +21,8 @@ import (
 // Ensure provider defined types fully satisfy framework interfaces.
 var _ resource.Resource = &integrationOciTenantResource{}
 var _ resource.ResourceWithImportState = &integrationOciTenantResource{}
+var _ resource.ResourceWithConfigValidators = &integrationOciTenantResource{}
+var _ resource.ResourceWithModifyPlan = &integrationOciTenantResource{}
 
 func NewIntegrationOciTenantResource() resource.Resource {
 	return &integrationOciTenantResource{}
@@ -45,12 +47,27 @@ type integrationOciTenantResourceModel struct {
 	User    types.String `tfsdk:"user"`
 
 	// credentials
-	Credential integrationOciCredentialModel `tfsdk:"credentials"`
+	CredentialMrn types.String                   `tfsdk:"credential_mrn"`
+	Credential    *integrationOciCredentialModel `tfsdk:"credentials"`
 }
 
 type integrationOciCredentialModel struct {
 	Fingerprint types.String `tfsdk:"fingerprint"`
 	PrivateKey  types.String `tfsdk:"private_key"`
+}
+
+func (m integrationOciTenantResourceModel) GetConfigurationOptions() *mondoov1.OciConfigurationOptionsInput {
+	opts := &mondoov1.OciConfigurationOptionsInput{
+		TenancyOcid:   OptionalString(m.Tenancy),
+		UserOcid:      OptionalString(m.User),
+		Region:        OptionalString(m.Region),
+		CredentialMrn: OptionalString(m.CredentialMrn),
+	}
+	if m.Credential != nil {
+		opts.Fingerprint = OptionalString(m.Credential.Fingerprint)
+		opts.PrivateKey = OptionalString(m.Credential.PrivateKey)
+	}
+	return opts
 }
 
 func (r *integrationOciTenantResource) Metadata(ctx context.Context, req resource.MetadataRequest, resp *resource.MetadataResponse) {
@@ -60,7 +77,7 @@ func (r *integrationOciTenantResource) Metadata(ctx context.Context, req resourc
 func (r *integrationOciTenantResource) Schema(ctx context.Context, req resource.SchemaRequest, resp *resource.SchemaResponse) {
 	resp.Schema = schema.Schema{
 		// This description is used by the documentation generator and the language server.
-		MarkdownDescription: "Continuously monitor OCI tenancies and resources for misconfigurations and vulnerabilities." + " " + orgScopedIntegrationDescription,
+		MarkdownDescription: "Continuously monitor OCI tenancies and resources for misconfigurations and vulnerabilities." + " " + orgScopedIntegrationDescription + integrationOciTenantCredential.description(),
 
 		Attributes: map[string]schema.Attribute{
 			"org_id":   integrationOrgIDAttribute(),
@@ -80,19 +97,21 @@ func (r *integrationOciTenantResource) Schema(ctx context.Context, req resource.
 				},
 			},
 			"tenancy": schema.StringAttribute{
-				MarkdownDescription: "OCI tenancy.",
-				Required:            true,
+				MarkdownDescription: "OCI tenancy. Required unless `credential_mrn` is set.",
+				Optional:            true,
 			},
 			"region": schema.StringAttribute{
-				MarkdownDescription: "OCI region.",
-				Required:            true,
+				MarkdownDescription: "OCI region. Required unless `credential_mrn` is set.",
+				Optional:            true,
 			},
 			"user": schema.StringAttribute{
-				MarkdownDescription: "OCI user.",
-				Required:            true,
+				MarkdownDescription: "OCI user. Required unless `credential_mrn` is set.",
+				Optional:            true,
 			},
+			"credential_mrn": integrationOciTenantCredential.attribute(),
 			"credentials": schema.SingleNestedAttribute{
-				Required: true,
+				MarkdownDescription: "Inline secret. Set either this or `credential_mrn`.",
+				Optional:            true,
 				Attributes: map[string]schema.Attribute{
 					"fingerprint": schema.StringAttribute{
 						Required: true,
@@ -105,6 +124,14 @@ func (r *integrationOciTenantResource) Schema(ctx context.Context, req resource.
 			},
 		},
 	}
+}
+
+func (r *integrationOciTenantResource) ConfigValidators(_ context.Context) []resource.ConfigValidator {
+	return []resource.ConfigValidator{integrationOciTenantCredential}
+}
+
+func (r *integrationOciTenantResource) ModifyPlan(ctx context.Context, req resource.ModifyPlanRequest, resp *resource.ModifyPlanResponse) {
+	integrationOciTenantCredential.modifyPlan(ctx, r.client, req, resp)
 }
 
 func (r *integrationOciTenantResource) Configure(ctx context.Context, req resource.ConfigureRequest, resp *resource.ConfigureResponse) {
@@ -152,13 +179,7 @@ func (r *integrationOciTenantResource) Create(ctx context.Context, req resource.
 		data.Name.ValueString(),
 		mondoov1.ClientIntegrationTypeOci,
 		mondoov1.ClientIntegrationConfigurationInput{
-			OciConfigurationOptions: &mondoov1.OciConfigurationOptionsInput{
-				TenancyOcid: mondoov1.NewStringPtr(mondoov1.String(data.Tenancy.ValueString())),
-				UserOcid:    mondoov1.NewStringPtr(mondoov1.String(data.User.ValueString())),
-				Region:      mondoov1.NewStringPtr(mondoov1.String(data.Region.ValueString())),
-				Fingerprint: mondoov1.NewStringPtr(mondoov1.String(data.Credential.Fingerprint.ValueString())),
-				PrivateKey:  mondoov1.NewStringPtr(mondoov1.String(data.Credential.PrivateKey.ValueString())),
-			},
+			OciConfigurationOptions: data.GetConfigurationOptions(),
 		})
 	if err != nil {
 		resp.Diagnostics.
@@ -216,13 +237,7 @@ func (r *integrationOciTenantResource) Update(ctx context.Context, req resource.
 	}
 
 	opts := mondoov1.ClientIntegrationConfigurationInput{
-		OciConfigurationOptions: &mondoov1.OciConfigurationOptionsInput{
-			TenancyOcid: mondoov1.NewStringPtr(mondoov1.String(data.Tenancy.ValueString())),
-			UserOcid:    mondoov1.NewStringPtr(mondoov1.String(data.User.ValueString())),
-			Region:      mondoov1.NewStringPtr(mondoov1.String(data.Region.ValueString())),
-			Fingerprint: mondoov1.NewStringPtr(mondoov1.String(data.Credential.Fingerprint.ValueString())),
-			PrivateKey:  mondoov1.NewStringPtr(mondoov1.String(data.Credential.PrivateKey.ValueString())),
-		},
+		OciConfigurationOptions: data.GetConfigurationOptions(),
 	}
 
 	// Do GraphQL request to API to update the resource.

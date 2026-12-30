@@ -21,6 +21,8 @@ import (
 // Ensure provider defined types fully satisfy framework interfaces.
 var _ resource.Resource = (*integrationMs365Resource)(nil)
 var _ resource.ResourceWithImportState = (*integrationMs365Resource)(nil)
+var _ resource.ResourceWithConfigValidators = (*integrationMs365Resource)(nil)
+var _ resource.ResourceWithModifyPlan = (*integrationMs365Resource)(nil)
 
 func NewIntegrationMs365Resource() resource.Resource {
 	return &integrationMs365Resource{}
@@ -42,11 +44,24 @@ type integrationMs365ResourceModel struct {
 	TenantId types.String `tfsdk:"tenant_id"`
 
 	// credentials
-	Credential integrationMs365CredentialModel `tfsdk:"credentials"`
+	CredentialMrn types.String                     `tfsdk:"credential_mrn"`
+	Credential    *integrationMs365CredentialModel `tfsdk:"credentials"`
 }
 
 type integrationMs365CredentialModel struct {
 	PEMFile types.String `tfsdk:"pem_file"`
+}
+
+func (m integrationMs365ResourceModel) GetConfigurationOptions() *mondoov1.Ms365ConfigurationOptionsInput {
+	opts := &mondoov1.Ms365ConfigurationOptionsInput{
+		TenantId:      mondoov1.String(m.TenantId.ValueString()),
+		ClientId:      mondoov1.String(m.ClientId.ValueString()),
+		CredentialMrn: OptionalString(m.CredentialMrn),
+	}
+	if m.Credential != nil {
+		opts.Certificate = mondoov1.NewStringPtr(mondoov1.String(m.Credential.PEMFile.ValueString()))
+	}
+	return opts
 }
 
 func (r *integrationMs365Resource) Metadata(ctx context.Context, req resource.MetadataRequest, resp *resource.MetadataResponse) {
@@ -55,7 +70,8 @@ func (r *integrationMs365Resource) Metadata(ctx context.Context, req resource.Me
 
 func (r *integrationMs365Resource) Schema(ctx context.Context, req resource.SchemaRequest, resp *resource.SchemaResponse) {
 	resp.Schema = schema.Schema{
-		MarkdownDescription: `Continuously monitor your Microsoft 365 resources for misconfigurations and vulnerabilities. To learn more, read the [Mondoo documentation](https://mondoo.com/docs/platform/infra/saas/ms365/ms365-auto/).` + " " + orgScopedIntegrationDescription,
+		MarkdownDescription: `Continuously monitor your Microsoft 365 resources for misconfigurations and vulnerabilities. To learn more, read the [Mondoo documentation](https://mondoo.com/docs/platform/infra/saas/ms365/ms365-auto/).` + " " + orgScopedIntegrationDescription + integrationMs365Credential.description() +
+			"\n\nMondoo can only check SharePoint Online with a certificate, not with a client secret (`mondoo_credential_entra_client_secret`).",
 		Attributes: map[string]schema.Attribute{
 			"org_id":   integrationOrgIDAttribute(),
 			"space_id": integrationSpaceIDAttribute(),
@@ -74,15 +90,17 @@ func (r *integrationMs365Resource) Schema(ctx context.Context, req resource.Sche
 				},
 			},
 			"client_id": schema.StringAttribute{
-				MarkdownDescription: "Azure client ID.",
-				Required:            true,
+				MarkdownDescription: "Azure client ID. Required unless `credential_mrn` is set.",
+				Optional:            true,
 			},
 			"tenant_id": schema.StringAttribute{
-				MarkdownDescription: "Azure tenant ID.",
-				Required:            true,
+				MarkdownDescription: "Azure tenant ID. Required unless `credential_mrn` is set.",
+				Optional:            true,
 			},
+			"credential_mrn": integrationMs365Credential.attribute(),
 			"credentials": schema.SingleNestedAttribute{
-				Required: true,
+				MarkdownDescription: "Inline secret. Set either this or `credential_mrn`.",
+				Optional:            true,
 				Attributes: map[string]schema.Attribute{
 					"pem_file": schema.StringAttribute{
 						MarkdownDescription: "PEM file for MS365 integration.",
@@ -93,6 +111,14 @@ func (r *integrationMs365Resource) Schema(ctx context.Context, req resource.Sche
 			},
 		},
 	}
+}
+
+func (r *integrationMs365Resource) ConfigValidators(_ context.Context) []resource.ConfigValidator {
+	return []resource.ConfigValidator{integrationMs365Credential}
+}
+
+func (r *integrationMs365Resource) ModifyPlan(ctx context.Context, req resource.ModifyPlanRequest, resp *resource.ModifyPlanResponse) {
+	integrationMs365Credential.modifyPlan(ctx, r.client, req, resp)
 }
 
 func (r *integrationMs365Resource) Configure(ctx context.Context, req resource.ConfigureRequest, resp *resource.ConfigureResponse) {
@@ -140,11 +166,7 @@ func (r *integrationMs365Resource) Create(ctx context.Context, req resource.Crea
 		data.Name.ValueString(),
 		mondoov1.ClientIntegrationTypeMs365,
 		mondoov1.ClientIntegrationConfigurationInput{
-			Ms365ConfigurationOptions: &mondoov1.Ms365ConfigurationOptionsInput{
-				TenantId:    mondoov1.String(data.TenantId.ValueString()),
-				ClientId:    mondoov1.String(data.ClientId.ValueString()),
-				Certificate: mondoov1.NewStringPtr(mondoov1.String(data.Credential.PEMFile.ValueString())),
-			},
+			Ms365ConfigurationOptions: data.GetConfigurationOptions(),
 		})
 	if err != nil {
 		resp.Diagnostics.
@@ -202,11 +224,7 @@ func (r *integrationMs365Resource) Update(ctx context.Context, req resource.Upda
 
 	// Do GraphQL request to API to update the resource.
 	opts := mondoov1.ClientIntegrationConfigurationInput{
-		Ms365ConfigurationOptions: &mondoov1.Ms365ConfigurationOptionsInput{
-			TenantId:    mondoov1.String(data.TenantId.ValueString()),
-			ClientId:    mondoov1.String(data.ClientId.ValueString()),
-			Certificate: mondoov1.NewStringPtr(mondoov1.String(data.Credential.PEMFile.ValueString())),
-		},
+		Ms365ConfigurationOptions: data.GetConfigurationOptions(),
 	}
 
 	_, err := r.client.UpdateIntegration(ctx,
@@ -259,7 +277,7 @@ func (r *integrationMs365Resource) ImportState(ctx context.Context, req resource
 		Name:     types.StringValue(integration.Name),
 		TenantId: types.StringValue(integration.ConfigurationOptions.Ms365ConfigurationOptions.TenantId),
 		ClientId: types.StringValue(integration.ConfigurationOptions.Ms365ConfigurationOptions.ClientId),
-		Credential: integrationMs365CredentialModel{
+		Credential: &integrationMs365CredentialModel{
 			PEMFile: types.StringPointerValue(nil),
 		},
 	}

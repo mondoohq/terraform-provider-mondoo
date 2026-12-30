@@ -30,20 +30,33 @@ variable "falcon_us_client_secret" {
 
 provider "mondoo" {}
 
-resource "mondoo_integration_crowdstrike" "eu" {
+# The credentials have to belong to the organization, too
+resource "mondoo_credential_crowdstrike" "eu" {
   org_id        = "your-org-1234567"
-  name          = "CrowdStrike EU"
+  name          = "Falcon API client EU"
   client_id     = var.falcon_eu_client_id
   client_secret = var.falcon_eu_client_secret
-  cloud         = "eu-1"
+  base_url      = "eu-1"
+}
+
+resource "mondoo_integration_crowdstrike" "eu" {
+  org_id         = "your-org-1234567"
+  name           = "CrowdStrike EU"
+  credential_mrn = mondoo_credential_crowdstrike.eu.mrn
+}
+
+resource "mondoo_credential_crowdstrike" "us" {
+  org_id        = "your-org-1234567"
+  name          = "Falcon API client US"
+  client_id     = var.falcon_us_client_id
+  client_secret = var.falcon_us_client_secret
+  base_url      = "us-1"
 }
 
 resource "mondoo_integration_crowdstrike" "us" {
-  org_id        = "your-org-1234567"
-  name          = "CrowdStrike US"
-  client_id     = var.falcon_us_client_id
-  client_secret = var.falcon_us_client_secret
-  cloud         = "us-1"
+  org_id         = "your-org-1234567"
+  name           = "CrowdStrike US"
+  credential_mrn = mondoo_credential_crowdstrike.us.mrn
 }
 
 # Route each tenant's hosts into its own space
