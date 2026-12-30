@@ -9,9 +9,7 @@ import (
 	"context"
 	"fmt"
 
-	"github.com/hashicorp/terraform-plugin-framework-validators/resourcevalidator"
 	"github.com/hashicorp/terraform-plugin-framework-validators/stringvalidator"
-	"github.com/hashicorp/terraform-plugin-framework/path"
 	"github.com/hashicorp/terraform-plugin-framework/resource"
 	"github.com/hashicorp/terraform-plugin-framework/resource/schema"
 	"github.com/hashicorp/terraform-plugin-framework/resource/schema/planmodifier"
@@ -26,16 +24,16 @@ import (
 var _ resource.Resource = (*integrationOktaResource)(nil)
 var _ resource.ResourceWithImportState = (*integrationOktaResource)(nil)
 var _ resource.ResourceWithConfigValidators = (*integrationOktaResource)(nil)
+var _ resource.ResourceWithModifyPlan = (*integrationOktaResource)(nil)
 
-// ConfigValidators requires a stored credential reference or the inline secret: the API
-// rejects a configuration with neither.
 func (r *integrationOktaResource) ConfigValidators(_ context.Context) []resource.ConfigValidator {
 	return []resource.ConfigValidator{
-		resourcevalidator.AtLeastOneOf(
-			path.MatchRoot("credential_mrn"),
-			path.MatchRoot("token"),
-		),
+		integrationOktaCredential,
 	}
+}
+
+func (r *integrationOktaResource) ModifyPlan(ctx context.Context, req resource.ModifyPlanRequest, resp *resource.ModifyPlanResponse) {
+	integrationOktaCredential.modifyPlan(ctx, r.client, req, resp)
 }
 
 func NewIntegrationOktaResource() resource.Resource {
@@ -76,7 +74,7 @@ func (r *integrationOktaResource) Metadata(_ context.Context, req resource.Metad
 
 func (r *integrationOktaResource) Schema(_ context.Context, _ resource.SchemaRequest, resp *resource.SchemaResponse) {
 	resp.Schema = schema.Schema{
-		MarkdownDescription: `Okta integration.` + " " + orgScopedIntegrationDescription,
+		MarkdownDescription: `Okta integration.` + " " + orgScopedIntegrationDescription + integrationOktaCredential.description(),
 		Attributes: map[string]schema.Attribute{
 			"org_id":   integrationOrgIDAttribute(),
 			"space_id": integrationSpaceIDAttribute(),
@@ -95,16 +93,13 @@ func (r *integrationOktaResource) Schema(_ context.Context, _ resource.SchemaReq
 				},
 			},
 			// Okta options
-			"credential_mrn": schema.StringAttribute{
-				MarkdownDescription: "The Okta CredentialMrn",
-				Optional:            true,
-			},
+			"credential_mrn": integrationOktaCredential.attribute(),
 			"organization": schema.StringAttribute{
-				MarkdownDescription: "The Okta Organization",
+				MarkdownDescription: "The Okta Organization. Required with `token`. Leave it out with `credential_mrn`: the credential has its own value.",
 				Optional:            true,
 			},
 			"token": schema.StringAttribute{
-				MarkdownDescription: "The Okta Token",
+				MarkdownDescription: "The Okta Token. Set either this or `credential_mrn`.",
 				Optional:            true,
 				Sensitive:           true,
 			},

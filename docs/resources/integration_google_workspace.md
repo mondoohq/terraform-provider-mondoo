@@ -4,20 +4,21 @@ page_title: "mondoo_integration_google_workspace Resource - terraform-provider-m
 subcategory: ""
 description: |-
   GoogleWorkspace integration. Create it in a Mondoo organization (org_id), whose asset routing rules place the assets into spaces, or in a space (space_id).
+  We recommend a stored credential (credential_mrn) over an inline secret (service_account): several integrations can share it, and you can change it in one place.
+  Moving an existing integration from service_account to credential_mrn updates it in place if Mondoo already keeps the inline secret as a stored credential, which is the case for newer integrations. Otherwise it replaces the integration. The plan shows which. After an update in place, the credential that Mondoo made from the inline secret is still there, but unused. To go back from credential_mrn to service_account, you have to recreate the integration, for example with terraform taint.
 ---
 
 # mondoo_integration_google_workspace (Resource)
 
 GoogleWorkspace integration. Create it in a Mondoo organization (`org_id`), whose asset routing rules place the assets into spaces, or in a space (`space_id`).
 
+We recommend a stored credential (`credential_mrn`) over an inline secret (`service_account`): several integrations can share it, and you can change it in one place.
+
+Moving an existing integration from `service_account` to `credential_mrn` updates it in place if Mondoo already keeps the inline secret as a stored credential, which is the case for newer integrations. Otherwise it replaces the integration. The plan shows which. After an update in place, the credential that Mondoo made from the inline secret is still there, but unused. To go back from `credential_mrn` to `service_account`, you have to recreate the integration, for example with `terraform taint`.
+
 ## Example Usage
 
 ```terraform
-variable "credential_mrn" {
-  description = "The GoogleWorkspace CredentialMrn"
-  type        = string
-  default     = null
-}
 variable "customer_id" {
   description = "The GoogleWorkspace CustomerId"
   type        = string
@@ -27,9 +28,15 @@ variable "impersonated_user_email" {
   type        = string
 }
 variable "service_account" {
-  description = "The GoogleWorkspace ServiceAccount"
+  description = "Google Cloud service account key as JSON"
   type        = string
-  default     = null
+  sensitive   = true
+}
+
+# Store the service account key in Mondoo
+resource "mondoo_credential_gcp_service_account" "example" {
+  name             = "Google Workspace service account"
+  credentials_json = var.service_account
 }
 
 provider "mondoo" {
@@ -39,10 +46,9 @@ provider "mondoo" {
 # Set up the GoogleWorkspace integration
 resource "mondoo_integration_google_workspace" "example" {
   name                    = "GoogleWorkspace Integration"
-  credential_mrn          = var.credential_mrn
+  credential_mrn          = mondoo_credential_gcp_service_account.example.mrn
   customer_id             = var.customer_id
   impersonated_user_email = var.impersonated_user_email
-  service_account         = var.service_account
 }
 ```
 
@@ -57,9 +63,9 @@ resource "mondoo_integration_google_workspace" "example" {
 
 ### Optional
 
-- `credential_mrn` (String) The GoogleWorkspace CredentialMrn
+- `credential_mrn` (String) MRN of the stored credential to authenticate with: the `mrn` of a `mondoo_credential_gcp_service_account`. It has to belong to the same organization or space as the integration. Set either this or `service_account`.
 - `org_id` (String) Mondoo organization identifier. Set this to create the integration in the organization. Conflicts with `space_id`.
-- `service_account` (String, Sensitive) The GoogleWorkspace ServiceAccount
+- `service_account` (String, Sensitive) The GoogleWorkspace ServiceAccount. Set either this or `credential_mrn`.
 - `space_id` (String) Mondoo space identifier. If neither `space_id` nor `org_id` is set, the provider space is used.
 
 ### Read-Only

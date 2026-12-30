@@ -21,6 +21,8 @@ import (
 // Ensure provider defined types fully satisfy framework interfaces.
 var _ resource.Resource = (*integrationShodanResource)(nil)
 var _ resource.ResourceWithImportState = (*integrationShodanResource)(nil)
+var _ resource.ResourceWithConfigValidators = (*integrationShodanResource)(nil)
+var _ resource.ResourceWithModifyPlan = (*integrationShodanResource)(nil)
 
 func NewIntegrationShodanResource() resource.Resource {
 	return &integrationShodanResource{}
@@ -43,11 +45,24 @@ type integrationShodanResourceModel struct {
 	Targets types.List `tfsdk:"targets"`
 
 	// credentials
-	Credentials *integrationShodanCredentialModel `tfsdk:"credentials"`
+	CredentialMrn types.String                      `tfsdk:"credential_mrn"`
+	Credentials   *integrationShodanCredentialModel `tfsdk:"credentials"`
 }
 
 type integrationShodanCredentialModel struct {
 	Token types.String `tfsdk:"token"`
+}
+
+func (m integrationShodanResourceModel) GetConfigurationOptions() *mondoov1.ShodanConfigurationOptionsInput {
+	targets := ConvertSliceStrings(m.Targets)
+	opts := &mondoov1.ShodanConfigurationOptionsInput{
+		Targets:       &targets,
+		CredentialMrn: OptionalString(m.CredentialMrn),
+	}
+	if m.Credentials != nil {
+		opts.Token = OptionalString(m.Credentials.Token)
+	}
+	return opts
 }
 
 func (r *integrationShodanResource) Metadata(_ context.Context, req resource.MetadataRequest, resp *resource.MetadataResponse) {
@@ -56,7 +71,7 @@ func (r *integrationShodanResource) Metadata(_ context.Context, req resource.Met
 
 func (r *integrationShodanResource) Schema(_ context.Context, _ resource.SchemaRequest, resp *resource.SchemaResponse) {
 	resp.Schema = schema.Schema{
-		MarkdownDescription: `Continuously assess external risk for domains and IP addresses.` + " " + orgScopedIntegrationDescription,
+		MarkdownDescription: `Continuously assess external risk for domains and IP addresses.` + " " + orgScopedIntegrationDescription + integrationShodanCredential.description(),
 		Attributes: map[string]schema.Attribute{
 			"org_id":   integrationOrgIDAttribute(),
 			"space_id": integrationSpaceIDAttribute(),
@@ -79,8 +94,10 @@ func (r *integrationShodanResource) Schema(_ context.Context, _ resource.SchemaR
 				Required:            true,
 				ElementType:         types.StringType,
 			},
+			"credential_mrn": integrationShodanCredential.attribute(),
 			"credentials": schema.SingleNestedAttribute{
-				Required: true,
+				MarkdownDescription: "Inline secret. Set either this or `credential_mrn`.",
+				Optional:            true,
 				Attributes: map[string]schema.Attribute{
 					"token": schema.StringAttribute{
 						MarkdownDescription: "Token for Shodan integration.",
@@ -94,6 +111,14 @@ func (r *integrationShodanResource) Schema(_ context.Context, _ resource.SchemaR
 			},
 		},
 	}
+}
+
+func (r *integrationShodanResource) ConfigValidators(_ context.Context) []resource.ConfigValidator {
+	return []resource.ConfigValidator{integrationShodanCredential}
+}
+
+func (r *integrationShodanResource) ModifyPlan(ctx context.Context, req resource.ModifyPlanRequest, resp *resource.ModifyPlanResponse) {
+	integrationShodanCredential.modifyPlan(ctx, r.client, req, resp)
 }
 
 func (r *integrationShodanResource) Configure(ctx context.Context, req resource.ConfigureRequest, resp *resource.ConfigureResponse) {
@@ -139,8 +164,8 @@ func (r *integrationShodanResource) Create(ctx context.Context, req resource.Cre
 	ctx = tflog.SetField(ctx, "scope_mrn", scopeMrn)
 
 	// Do GraphQL request to API to create the resource.
-	targets := ConvertSliceStrings(data.Targets)
-	ctx = tflog.SetField(ctx, "targets", targets)
+	opts := data.GetConfigurationOptions()
+	ctx = tflog.SetField(ctx, "targets", *opts.Targets)
 
 	tflog.Debug(ctx, "Creating integration")
 	integration, err := r.client.CreateScopedIntegration(ctx,
@@ -148,10 +173,7 @@ func (r *integrationShodanResource) Create(ctx context.Context, req resource.Cre
 		data.Name.ValueString(),
 		mondoov1.ClientIntegrationTypeShodan,
 		mondoov1.ClientIntegrationConfigurationInput{
-			ShodanConfigurationOptions: &mondoov1.ShodanConfigurationOptionsInput{
-				Targets: &targets,
-				Token:   mondoov1.NewStringPtr(mondoov1.String(data.Credentials.Token.ValueString())),
-			},
+			ShodanConfigurationOptions: opts,
 		})
 	if err != nil {
 		resp.
@@ -216,12 +238,8 @@ func (r *integrationShodanResource) Update(ctx context.Context, req resource.Upd
 	}
 
 	// Do GraphQL request to API to update the resource.
-	targets := ConvertSliceStrings(data.Targets)
 	opts := mondoov1.ClientIntegrationConfigurationInput{
-		ShodanConfigurationOptions: &mondoov1.ShodanConfigurationOptionsInput{
-			Targets: &targets,
-			Token:   mondoov1.NewStringPtr(mondoov1.String(data.Credentials.Token.ValueString())),
-		},
+		ShodanConfigurationOptions: data.GetConfigurationOptions(),
 	}
 
 	_, err := r.client.UpdateIntegration(ctx,

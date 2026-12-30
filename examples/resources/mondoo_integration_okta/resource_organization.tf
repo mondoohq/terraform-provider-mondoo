@@ -10,11 +10,18 @@ variable "okta_token" {
 
 provider "mondoo" {}
 
+# The credential has to belong to the same organization as the integration
+resource "mondoo_credential_okta_api_token" "organization" {
+  org_id    = "your-org-1234567"
+  name      = "Okta API token"
+  domain    = "acme.okta.com"
+  api_token = var.okta_token
+}
+
 resource "mondoo_integration_okta" "organization" {
-  org_id       = "your-org-1234567"
-  name         = "Okta Integration"
-  organization = "acme.okta.com"
-  token        = var.okta_token
+  org_id         = "your-org-1234567"
+  name           = "Okta Integration"
+  credential_mrn = mondoo_credential_okta_api_token.organization.mrn
 }
 
 # Route every asset of this integration into one space

@@ -22,6 +22,8 @@ import (
 // Ensure provider defined types fully satisfy framework interfaces.
 var _ resource.Resource = (*integrationGitlabResource)(nil)
 var _ resource.ResourceWithImportState = (*integrationGitlabResource)(nil)
+var _ resource.ResourceWithConfigValidators = (*integrationGitlabResource)(nil)
+var _ resource.ResourceWithModifyPlan = (*integrationGitlabResource)(nil)
 
 func NewIntegrationGitlabResource() resource.Resource {
 	return &integrationGitlabResource{}
@@ -43,7 +45,8 @@ type integrationGitlabResourceModel struct {
 	BaseUrl   types.String                     `tfsdk:"base_url"`
 	Discovery *integrationGitlabDiscoveryModel `tfsdk:"discovery"`
 	// credentials
-	Credential *integrationGitlabCredentialModel `tfsdk:"credentials"`
+	CredentialMrn types.String                      `tfsdk:"credential_mrn"`
+	Credential    *integrationGitlabCredentialModel `tfsdk:"credentials"`
 }
 
 type integrationGitlabDiscoveryModel struct {
@@ -81,9 +84,9 @@ func (m integrationGitlabResourceModel) GetConfigurationOptions() *mondoov1.Gitl
 		opts.DiscoverK8sManifests = mondoov1.NewBooleanPtr(mondoov1.Boolean(m.Discovery.K8sManifests.ValueBool()))
 	}
 
-	token := m.Credential.Token.ValueString()
-	if token != "" {
-		opts.Token = mondoov1.NewStringPtr(mondoov1.String(token))
+	opts.CredentialMrn = OptionalString(m.CredentialMrn)
+	if m.Credential != nil && m.Credential.Token.ValueString() != "" {
+		opts.Token = OptionalString(m.Credential.Token)
 	}
 
 	return opts
@@ -91,7 +94,7 @@ func (m integrationGitlabResourceModel) GetConfigurationOptions() *mondoov1.Gitl
 
 func (r *integrationGitlabResource) Schema(ctx context.Context, req resource.SchemaRequest, resp *resource.SchemaResponse) {
 	resp.Schema = schema.Schema{
-		MarkdownDescription: `Continuously scan GitLab for misconfigurations.` + " " + orgScopedIntegrationDescription,
+		MarkdownDescription: `Continuously scan GitLab for misconfigurations.` + " " + orgScopedIntegrationDescription + integrationGitlabCredential.description(),
 		Attributes: map[string]schema.Attribute{
 			"org_id":   integrationOrgIDAttribute(),
 			"space_id": integrationSpaceIDAttribute(),
@@ -144,8 +147,10 @@ func (r *integrationGitlabResource) Schema(ctx context.Context, req resource.Sch
 					},
 				},
 			},
+			"credential_mrn": integrationGitlabCredential.attribute(),
 			"credentials": schema.SingleNestedAttribute{
-				Required: true,
+				MarkdownDescription: "Inline secret. Set either this or `credential_mrn`.",
+				Optional:            true,
 				Attributes: map[string]schema.Attribute{
 					"token": schema.StringAttribute{
 						MarkdownDescription: "Token for GitLab integration.",
@@ -156,6 +161,14 @@ func (r *integrationGitlabResource) Schema(ctx context.Context, req resource.Sch
 			},
 		},
 	}
+}
+
+func (r *integrationGitlabResource) ConfigValidators(_ context.Context) []resource.ConfigValidator {
+	return []resource.ConfigValidator{integrationGitlabCredential}
+}
+
+func (r *integrationGitlabResource) ModifyPlan(ctx context.Context, req resource.ModifyPlanRequest, resp *resource.ModifyPlanResponse) {
+	integrationGitlabCredential.modifyPlan(ctx, r.client, req, resp)
 }
 
 func (r *integrationGitlabResource) Configure(ctx context.Context, req resource.ConfigureRequest, resp *resource.ConfigureResponse) {

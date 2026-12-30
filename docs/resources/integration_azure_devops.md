@@ -4,11 +4,17 @@ page_title: "mondoo_integration_azure_devops Resource - terraform-provider-mondo
 subcategory: ""
 description: |-
   AzureDevops integration. Create it in a Mondoo organization (org_id), whose spaces can all file tickets through it, or in a space (space_id). An organization integration cannot auto-create tickets.
+  We recommend a stored credential (credential_mrn) over an inline secret (client_secret): several integrations can share it, and you can change it in one place.
+  Moving an existing integration from client_secret to credential_mrn updates it in place if Mondoo already keeps the inline secret as a stored credential, which is the case for newer integrations. Otherwise it replaces the integration. The plan shows which. After an update in place, the credential that Mondoo made from the inline secret is still there, but unused. To go back from credential_mrn to client_secret, you have to recreate the integration, for example with terraform taint.
 ---
 
 # mondoo_integration_azure_devops (Resource)
 
 AzureDevops integration. Create it in a Mondoo organization (`org_id`), whose spaces can all file tickets through it, or in a space (`space_id`). An organization integration cannot auto-create tickets.
+
+We recommend a stored credential (`credential_mrn`) over an inline secret (`client_secret`): several integrations can share it, and you can change it in one place.
+
+Moving an existing integration from `client_secret` to `credential_mrn` updates it in place if Mondoo already keeps the inline secret as a stored credential, which is the case for newer integrations. Otherwise it replaces the integration. The plan shows which. After an update in place, the credential that Mondoo made from the inline secret is still there, but unused. To go back from `credential_mrn` to `client_secret`, you have to recreate the integration, for example with `terraform taint`.
 
 ## Example Usage
 
@@ -21,16 +27,6 @@ variable "auto_create_tickets" {
   description = "The AzureDevops AutoCreateTickets"
   type        = bool
 }
-variable "client_secret" {
-  description = "The AzureDevops ClientSecret"
-  type        = string
-  default     = null
-}
-variable "credential_mrn" {
-  description = "The AzureDevops CredentialMrn"
-  type        = string
-  default     = null
-}
 variable "default_project_name" {
   description = "The AzureDevops DefaultProjectName"
   type        = string
@@ -40,13 +36,18 @@ variable "organization_url" {
   description = "The AzureDevops OrganizationUrl"
   type        = string
 }
-variable "service_principal_id" {
-  description = "The AzureDevops ServicePrincipalId"
+variable "client_secret" {
+  description = "Client secret of the Microsoft Entra ID app registration"
   type        = string
+  sensitive   = true
 }
-variable "tenant_id" {
-  description = "The AzureDevops TenantId"
-  type        = string
+
+# Store the client secret in Mondoo
+resource "mondoo_credential_entra_client_secret" "example" {
+  name          = "Azure DevOps client secret"
+  tenant_id     = "00000000-0000-0000-0000-000000000000"
+  client_id     = "11111111-1111-1111-1111-111111111111"
+  client_secret = var.client_secret
 }
 
 provider "mondoo" {
@@ -56,14 +57,11 @@ provider "mondoo" {
 # Set up the AzureDevops integration
 resource "mondoo_integration_azure_devops" "example" {
   name                 = "AzureDevops Integration"
+  credential_mrn       = mondoo_credential_entra_client_secret.example.mrn
   auto_close_tickets   = var.auto_close_tickets
   auto_create_tickets  = var.auto_create_tickets
-  client_secret        = var.client_secret
-  credential_mrn       = var.credential_mrn
   default_project_name = var.default_project_name
   organization_url     = var.organization_url
-  service_principal_id = var.service_principal_id
-  tenant_id            = var.tenant_id
 }
 ```
 
@@ -76,16 +74,16 @@ resource "mondoo_integration_azure_devops" "example" {
 - `auto_create_tickets` (Boolean) The AzureDevops AutoCreateTickets
 - `name` (String) Name of the integration.
 - `organization_url` (String) The AzureDevops OrganizationUrl
-- `service_principal_id` (String) The AzureDevops ServicePrincipalId
-- `tenant_id` (String) The AzureDevops TenantId
 
 ### Optional
 
-- `client_secret` (String, Sensitive) The AzureDevops ClientSecret
-- `credential_mrn` (String) The AzureDevops CredentialMrn
+- `client_secret` (String, Sensitive) The AzureDevops ClientSecret. Set either this or `credential_mrn`.
+- `credential_mrn` (String) MRN of the stored credential to authenticate with: the `mrn` of a `mondoo_credential_entra_client_secret` or `mondoo_credential_entra_certificate`. It has to belong to the same organization or space as the integration. Set either this or `client_secret`. Leave out `tenant_id` and `service_principal_id`, which the credential has its own value for.
 - `default_project_name` (String) The AzureDevops DefaultProjectName
 - `org_id` (String) Mondoo organization identifier. Set this to create the integration in the organization. Conflicts with `space_id`.
+- `service_principal_id` (String) The AzureDevops ServicePrincipalId. Required with `client_secret`. Leave it out with `credential_mrn`: the credential has its own value.
 - `space_id` (String) Mondoo space identifier. If neither `space_id` nor `org_id` is set, the provider space is used.
+- `tenant_id` (String) The AzureDevops TenantId. Required with `client_secret`. Leave it out with `credential_mrn`: the credential has its own value.
 
 ### Read-Only
 

@@ -1,4 +1,5 @@
-{{- range $key, $props := .Fields}}
+{{- $fields := exampleFields .Fields}}
+{{- range $key, $props := $fields}}
 variable "{{ toSnakeCase $key }}" {
   description = "The {{$.ResourceClassName}} {{ $key }}"
   type        = {{ $props.HclType }}
@@ -7,7 +8,9 @@ variable "{{ toSnakeCase $key }}" {
 {{- end }}
 }
 {{- end}}
-
+{{- if hasCredentialMrn .Fields}}
+{{credentialExample .ResourceClassName}}
+{{- end}}
 provider "mondoo" {
   space = "hungry-poet-123456"
 }
@@ -15,7 +18,10 @@ provider "mondoo" {
 # Set up the {{.ResourceClassName}} integration
 resource "mondoo_integration_{{.TerraformResourceName}}" "example" {
   name = "{{.ResourceClassName}} Integration"
-{{- range $key, $props := .Fields}}
+{{- if hasCredentialMrn .Fields}}
+  credential_mrn = {{credentialExampleMrn .ResourceClassName}}
+{{- end}}
+{{- range $key, $props := $fields}}
   {{ toSnakeCase $key }} = var.{{ toSnakeCase $key }}
 {{- end}}
 }

@@ -9,10 +9,8 @@ import (
 	"context"
 	"fmt"
 
-	{{if credentialPaths .Fields}}"github.com/hashicorp/terraform-plugin-framework-validators/resourcevalidator"
-	{{end}}"github.com/hashicorp/terraform-plugin-framework-validators/stringvalidator"
-	{{if credentialPaths .Fields}}"github.com/hashicorp/terraform-plugin-framework/path"
-	{{end}}"github.com/hashicorp/terraform-plugin-framework/resource"
+	"github.com/hashicorp/terraform-plugin-framework-validators/stringvalidator"
+	"github.com/hashicorp/terraform-plugin-framework/resource"
 	"github.com/hashicorp/terraform-plugin-framework/resource/schema"
 	"github.com/hashicorp/terraform-plugin-framework/resource/schema/planmodifier"
 	"github.com/hashicorp/terraform-plugin-framework/resource/schema/stringplanmodifier"
@@ -25,28 +23,30 @@ import (
 // Ensure provider defined types fully satisfy framework interfaces.
 var _ resource.Resource = (*integration{{.ResourceClassName}}Resource)(nil)
 var _ resource.ResourceWithImportState = (*integration{{.ResourceClassName}}Resource)(nil)
-{{- if or (credentialPaths .Fields) (orgTicketing .ResourceClassName)}}
+{{- if or (hasCredentialMrn .Fields) (orgTicketing .ResourceClassName)}}
 var _ resource.ResourceWithConfigValidators = (*integration{{.ResourceClassName}}Resource)(nil)
+{{- end}}
+{{- if hasCredentialMrn .Fields}}
+var _ resource.ResourceWithModifyPlan = (*integration{{.ResourceClassName}}Resource)(nil)
+{{- end}}
+{{- if or (hasCredentialMrn .Fields) (orgTicketing .ResourceClassName)}}
 
-{{if credentialPaths .Fields}}// ConfigValidators requires a stored credential reference or the inline secret: the API
-// rejects a configuration with neither.
-{{- end}}
-{{- if orgTicketing .ResourceClassName}}
-// An organization integration cannot auto-create tickets: the server refuses it.
-{{- end}}
-func (r *integration{{.ResourceClassName}}Resource) ConfigValidators(_ context.Context) []resource.ConfigValidator {
+{{if orgTicketing .ResourceClassName}}// An organization integration cannot auto-create tickets: the server refuses it.
+{{end}}func (r *integration{{.ResourceClassName}}Resource) ConfigValidators(_ context.Context) []resource.ConfigValidator {
 	return []resource.ConfigValidator{
-{{- if credentialPaths .Fields}}
-		resourcevalidator.AtLeastOneOf(
-{{- range credentialPaths .Fields}}
-			path.MatchRoot("{{.}}"),
-{{- end}}
-		),
+{{- if hasCredentialMrn .Fields}}
+		integration{{.ResourceClassName}}Credential,
 {{- end}}
 {{- if orgTicketing .ResourceClassName}}
 		newOrgAutoCreateValidator("auto_create_tickets"),
 {{- end}}
 	}
+}
+{{- end}}
+{{- if hasCredentialMrn .Fields}}
+
+func (r *integration{{.ResourceClassName}}Resource) ModifyPlan(ctx context.Context, req resource.ModifyPlanRequest, resp *resource.ModifyPlanResponse) {
+	integration{{.ResourceClassName}}Credential.modifyPlan(ctx, r.client, req, resp)
 }
 {{- end}}
 
@@ -91,17 +91,17 @@ func (r *integration{{.ResourceClassName}}Resource) Metadata(_ context.Context, 
 func (r *integration{{.ResourceClassName}}Resource) Schema(_ context.Context, _ resource.SchemaRequest, resp *resource.SchemaResponse) {
 	resp.Schema = schema.Schema{
 		{{- if orgTicketing .ResourceClassName}}
-		MarkdownDescription: `{{.ResourceClassName}} integration.` + " " + orgTicketingIntegrationDescription,
+		MarkdownDescription: `{{.ResourceClassName}} integration.` + " " + orgTicketingIntegrationDescription{{if hasCredentialMrn .Fields}} + integration{{.ResourceClassName}}Credential.description(){{end}},
 		Attributes: map[string]schema.Attribute{
 			"org_id":   integrationOrgIDAttribute(),
 			"space_id": integrationSpaceIDAttribute(),
 		{{- else if orgScoped .ResourceClassName}}
-		MarkdownDescription: `{{.ResourceClassName}} integration.` + " " + orgScopedIntegrationDescription,
+		MarkdownDescription: `{{.ResourceClassName}} integration.` + " " + orgScopedIntegrationDescription{{if hasCredentialMrn .Fields}} + integration{{.ResourceClassName}}Credential.description(){{end}},
 		Attributes: map[string]schema.Attribute{
 			"org_id":   integrationOrgIDAttribute(),
 			"space_id": integrationSpaceIDAttribute(),
 		{{- else}}
-		MarkdownDescription: `{{.ResourceClassName}} integration.`,
+		MarkdownDescription: `{{.ResourceClassName}} integration.`{{if hasCredentialMrn .Fields}} + integration{{.ResourceClassName}}Credential.description(){{end}},
 		Attributes: map[string]schema.Attribute{
 			"space_id": schema.StringAttribute{
 				MarkdownDescription: "Mondoo space identifier. If there is no space ID, the provider space is used.",
@@ -128,14 +128,21 @@ func (r *integration{{.ResourceClassName}}Resource) Schema(_ context.Context, _ 
 			},
 			// {{.ResourceClassName}} options
 		{{- range $key, $props := .Fields}}
+			{{- if eq $key "CredentialMrn"}}
+			"credential_mrn": integration{{$.ResourceClassName}}Credential.attribute(),
+			{{- else}}
 			"{{ toSnakeCase $key }}": {{ $props.TerraformSchemaType }}{
-				MarkdownDescription: "The {{$.ResourceClassName}} {{ $key }}",
+				MarkdownDescription: "The {{$.ResourceClassName}} {{ $key }}
+				{{- if $props.CredentialOwned}}. Required with `{{inlineSecret $.Fields}}`. Leave it out with `credential_mrn`: the credential has its own value.
+				{{- else if and (hasCredentialMrn $.Fields) (eq (toSnakeCase $key) (inlineSecret $.Fields))}}. Set either this or `credential_mrn`.
+				{{- end}}",
 				{{ $props.AttributeOptionalOrRequired $key }},
 				{{- if isSensitiveField $key }}
 				Sensitive: true,
 				{{- end }}
 				{{- $props.AdditionalSchemaAttributes }}
 			},
+			{{- end}}
 		{{- end}}
 		},
 	}

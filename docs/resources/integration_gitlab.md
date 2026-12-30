@@ -4,11 +4,17 @@ page_title: "mondoo_integration_gitlab Resource - terraform-provider-mondoo"
 subcategory: ""
 description: |-
   Continuously scan GitLab for misconfigurations. Create it in a Mondoo organization (org_id), whose asset routing rules place the assets into spaces, or in a space (space_id).
+  We recommend a stored credential (credential_mrn) over an inline secret (credentials): several integrations can share it, and you can change it in one place.
+  Moving an existing integration from credentials to credential_mrn updates it in place if Mondoo already keeps the inline secret as a stored credential, which is the case for newer integrations. Otherwise it replaces the integration. The plan shows which. After an update in place, the credential that Mondoo made from the inline secret is still there, but unused. To go back from credential_mrn to credentials, you have to recreate the integration, for example with terraform taint.
 ---
 
 # mondoo_integration_gitlab (Resource)
 
 Continuously scan GitLab for misconfigurations. Create it in a Mondoo organization (`org_id`), whose asset routing rules place the assets into spaces, or in a space (`space_id`).
+
+We recommend a stored credential (`credential_mrn`) over an inline secret (`credentials`): several integrations can share it, and you can change it in one place.
+
+Moving an existing integration from `credentials` to `credential_mrn` updates it in place if Mondoo already keeps the inline secret as a stored credential, which is the case for newer integrations. Otherwise it replaces the integration. The plan shows which. After an update in place, the credential that Mondoo made from the inline secret is still there, but unused. To go back from `credential_mrn` to `credentials`, you have to recreate the integration, for example with `terraform taint`.
 
 ## Example Usage
 
@@ -23,12 +29,20 @@ provider "mondoo" {
   space = "hungry-poet-123456"
 }
 
-# Set up the GitLab integration
-resource "mondoo_integration_gitlab" "gitlab_integration" {
-  name = "GitLab Integration"
+# Store the GitLab token in Mondoo
+resource "mondoo_credential_gitlab_token" "example" {
+  name  = "GitLab token"
+  token = var.gitlab_token
 
   # base_url = "https://my-self-hosted-gitlab.com"
-  # group    = "my-group"
+}
+
+# Set up the GitLab integration
+resource "mondoo_integration_gitlab" "gitlab_integration" {
+  name           = "GitLab Integration"
+  credential_mrn = mondoo_credential_gitlab_token.example.mrn
+
+  # group = "my-group"
 
   # configure discovery options
   discovery = {
@@ -36,10 +50,6 @@ resource "mondoo_integration_gitlab" "gitlab_integration" {
     projects      = true
     terraform     = true
     k8s_manifests = true
-  }
-
-  credentials = {
-    token = var.gitlab_token
   }
 }
 ```
@@ -49,12 +59,13 @@ resource "mondoo_integration_gitlab" "gitlab_integration" {
 
 ### Required
 
-- `credentials` (Attributes) (see [below for nested schema](#nestedatt--credentials))
 - `name` (String) Name of the integration.
 
 ### Optional
 
 - `base_url` (String) Base URL of the GitLab instance (only set this if your instance is self-hosted).
+- `credential_mrn` (String) MRN of the stored credential to authenticate with: the `mrn` of a `mondoo_credential_gitlab_token`. It has to belong to the same organization or space as the integration. Set either this or `credentials`. Leave out `base_url`, which the credential has its own value for.
+- `credentials` (Attributes) Inline secret. Set either this or `credential_mrn`. (see [below for nested schema](#nestedatt--credentials))
 - `discovery` (Attributes) (see [below for nested schema](#nestedatt--discovery))
 - `group` (String) Group to assign the integration to (by default all groups are discovered).
 - `org_id` (String) Mondoo organization identifier. Set this to create the integration in the organization. Conflicts with `space_id`.

@@ -26,6 +26,8 @@ import (
 // Ensure provider defined types fully satisfy framework interfaces.
 var _ resource.Resource = (*integrationGithubResource)(nil)
 var _ resource.ResourceWithImportState = (*integrationGithubResource)(nil)
+var _ resource.ResourceWithConfigValidators = (*integrationGithubResource)(nil)
+var _ resource.ResourceWithModifyPlan = (*integrationGithubResource)(nil)
 
 func NewIntegrationGithubResource() resource.Resource {
 	return &integrationGithubResource{}
@@ -62,7 +64,8 @@ type integrationGithubResourceModel struct {
 	EnableVulnScan   types.Bool `tfsdk:"enable_vuln_scan"`
 
 	// credentials
-	Credential *integrationGithubCredentialModel `tfsdk:"credentials"`
+	CredentialMrn types.String                      `tfsdk:"credential_mrn"`
+	Credential    *integrationGithubCredentialModel `tfsdk:"credentials"`
 }
 
 type integrationGithubDiscoveryModel struct {
@@ -90,9 +93,9 @@ func (m integrationGithubResourceModel) GetConfigurationOptions() *mondoov1.Gith
 		opts.Type = mondoov1.GithubIntegrationTypeOrg
 	}
 
-	token := m.Credential.Token.ValueString()
-	if token != "" {
-		opts.Token = mondoov1.NewStringPtr(mondoov1.String(token))
+	opts.CredentialMrn = OptionalString(m.CredentialMrn)
+	if m.Credential != nil && m.Credential.Token.ValueString() != "" {
+		opts.Token = OptionalString(m.Credential.Token)
 	}
 
 	if m.Discovery != nil {
@@ -169,7 +172,7 @@ func (r *integrationGithubResource) Schema(ctx context.Context, req resource.Sch
 		}
 	}
 	resp.Schema = schema.Schema{
-		MarkdownDescription: `Continuously scan GitHub organizations and repositories for misconfigurations.` + " " + orgScopedIntegrationDescription,
+		MarkdownDescription: `Continuously scan GitHub organizations and repositories for misconfigurations.` + " " + orgScopedIntegrationDescription + integrationGithubCredential.description(),
 		Attributes: map[string]schema.Attribute{
 			"org_id":   integrationOrgIDAttribute(),
 			"space_id": integrationSpaceIDAttribute(),
@@ -244,8 +247,10 @@ func (r *integrationGithubResource) Schema(ctx context.Context, req resource.Sch
 			"enable_code_scan":   scanAttribute("Scan the repository source for code issues (SAST)."),
 			"enable_secret_scan": scanAttribute("Detect secrets in the repositories."),
 			"enable_vuln_scan":   scanAttribute("Scan the repositories' dependencies for vulnerabilities (SCA)."),
+			"credential_mrn":     integrationGithubCredential.attribute(),
 			"credentials": schema.SingleNestedAttribute{
-				Required: true,
+				MarkdownDescription: "Inline secret. Set either this or `credential_mrn`.",
+				Optional:            true,
 				Attributes: map[string]schema.Attribute{
 					"token": schema.StringAttribute{
 						MarkdownDescription: "Token for GitHub integration.",
@@ -262,6 +267,14 @@ func (r *integrationGithubResource) Schema(ctx context.Context, req resource.Sch
 			},
 		},
 	}
+}
+
+func (r *integrationGithubResource) ConfigValidators(_ context.Context) []resource.ConfigValidator {
+	return []resource.ConfigValidator{integrationGithubCredential}
+}
+
+func (r *integrationGithubResource) ModifyPlan(ctx context.Context, req resource.ModifyPlanRequest, resp *resource.ModifyPlanResponse) {
+	integrationGithubCredential.modifyPlan(ctx, r.client, req, resp)
 }
 
 func (r *integrationGithubResource) Configure(ctx context.Context, req resource.ConfigureRequest, resp *resource.ConfigureResponse) {

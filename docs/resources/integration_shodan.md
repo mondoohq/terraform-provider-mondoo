@@ -4,11 +4,17 @@ page_title: "mondoo_integration_shodan Resource - terraform-provider-mondoo"
 subcategory: ""
 description: |-
   Continuously assess external risk for domains and IP addresses. Create it in a Mondoo organization (org_id), whose asset routing rules place the assets into spaces, or in a space (space_id).
+  We recommend a stored credential (credential_mrn) over an inline secret (credentials): several integrations can share it, and you can change it in one place.
+  Moving an existing integration from credentials to credential_mrn updates it in place if Mondoo already keeps the inline secret as a stored credential, which is the case for newer integrations. Otherwise it replaces the integration. The plan shows which. After an update in place, the credential that Mondoo made from the inline secret is still there, but unused. To go back from credential_mrn to credentials, you have to recreate the integration, for example with terraform taint.
 ---
 
 # mondoo_integration_shodan (Resource)
 
 Continuously assess external risk for domains and IP addresses. Create it in a Mondoo organization (`org_id`), whose asset routing rules place the assets into spaces, or in a space (`space_id`).
+
+We recommend a stored credential (`credential_mrn`) over an inline secret (`credentials`): several integrations can share it, and you can change it in one place.
+
+Moving an existing integration from `credentials` to `credential_mrn` updates it in place if Mondoo already keeps the inline secret as a stored credential, which is the case for newer integrations. Otherwise it replaces the integration. The plan shows which. After an update in place, the credential that Mondoo made from the inline secret is still there, but unused. To go back from `credential_mrn` to `credentials`, you have to recreate the integration, for example with `terraform taint`.
 
 ## Example Usage
 
@@ -23,14 +29,17 @@ provider "mondoo" {
   space = "hungry-poet-123456"
 }
 
+# Store the Shodan API key in Mondoo
+resource "mondoo_credential_shodan_api_key" "example" {
+  name    = "Shodan API key"
+  api_key = var.shodan_token
+}
+
 # Set up the Shodan integration
 resource "mondoo_integration_shodan" "shodan_integration" {
-  name    = "Shodan Integration"
-  targets = ["8.8.8.8", "mondoo.com", "63.192.236.0/24"]
-
-  credentials = {
-    token = var.shodan_token
-  }
+  name           = "Shodan Integration"
+  targets        = ["8.8.8.8", "mondoo.com", "63.192.236.0/24"]
+  credential_mrn = mondoo_credential_shodan_api_key.example.mrn
 }
 ```
 
@@ -39,12 +48,13 @@ resource "mondoo_integration_shodan" "shodan_integration" {
 
 ### Required
 
-- `credentials` (Attributes) (see [below for nested schema](#nestedatt--credentials))
 - `name` (String) Name of the integration.
 - `targets` (List of String) Shodan scan targets.
 
 ### Optional
 
+- `credential_mrn` (String) MRN of the stored credential to authenticate with: the `mrn` of a `mondoo_credential_shodan_api_key`. It has to belong to the same organization or space as the integration. Set either this or `credentials`.
+- `credentials` (Attributes) Inline secret. Set either this or `credential_mrn`. (see [below for nested schema](#nestedatt--credentials))
 - `org_id` (String) Mondoo organization identifier. Set this to create the integration in the organization. Conflicts with `space_id`.
 - `space_id` (String) Mondoo space identifier. If neither `space_id` nor `org_id` is set, the provider space is used.
 
