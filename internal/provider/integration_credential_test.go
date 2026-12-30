@@ -22,6 +22,7 @@ import (
 	"github.com/hashicorp/terraform-plugin-framework/tfsdk"
 	"github.com/hashicorp/terraform-plugin-go/tfprotov6"
 	"github.com/hashicorp/terraform-plugin-go/tftypes"
+	"github.com/hashicorp/terraform-plugin-testing/helper/acctest"
 	"github.com/hashicorp/terraform-plugin-testing/helper/resource"
 	"github.com/hashicorp/terraform-plugin-testing/plancheck"
 	"github.com/hashicorp/terraform-plugin-testing/statecheck"
@@ -65,6 +66,7 @@ type integrationCredentialCase struct {
 
 	keyless        string // an inline option without a secret
 	org            string // organization, if the integration can't be in a space
+	run            string // part of the credential names, which are unique per organization
 	renameReplaces bool
 }
 
@@ -214,7 +216,7 @@ func (c integrationCredentialCase) withInlineSecret() string {
 // storedCredential returns the configuration of a credential, and the
 // attribute that references it.
 func (c integrationCredentialCase) storedCredential(name string) (config, ref string) {
-	return fmt.Sprintf("resource \"mondoo_credential_%s\" %q {\nname = \"credential-test-%s\"\n%s\n%s\n}\n", c.credential.resources[0], name, name, c.orgAttribute(), c.stored),
+	return fmt.Sprintf("resource \"mondoo_credential_%s\" %q {\nname = \"credential-test-%s%s\"\n%s\n%s\n}\n", c.credential.resources[0], name, name, c.run, c.orgAttribute(), c.stored),
 		"credential_mrn = " + c.credentialAddress(name) + ".mrn"
 }
 
@@ -1023,8 +1025,11 @@ func accIntegrationCredentialCases(t *testing.T) []integrationCredentialCase {
 	t.Helper()
 	orgID, err := getOrgId()
 	require.NoError(t, err)
+	// The organization is shared between concurrent test runs.
+	run := "-" + acctest.RandStringFromCharSet(8, acctest.CharSetAlphaNum)
 	cases := integrationCredentialCases()
 	for i := range cases {
+		cases[i].run = run
 		if cases[i].org != "" {
 			cases[i].org = orgID
 		}
