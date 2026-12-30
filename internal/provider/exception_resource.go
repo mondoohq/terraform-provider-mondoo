@@ -195,7 +195,7 @@ func (r *exceptionResource) Schema(ctx context.Context, req resource.SchemaReque
 				},
 			},
 			"justification": schema.StringAttribute{
-				MarkdownDescription: "Description of why the exception is required. Must be set to create or change an exception with the action `RISK_ACCEPTED`, which is the default action.",
+				MarkdownDescription: "Description of why the exception is required. Must be set to create or change an exception with the action `RISK_ACCEPTED`, which is the default action, or `SNOOZE`.",
 				Optional:            true,
 			},
 			"action": schema.StringAttribute{
@@ -278,7 +278,8 @@ func (r *exceptionResource) Configure(ctx context.Context, req resource.Configur
 	r.client = client
 }
 
-// ModifyPlan rejects accepting a risk without a justification. An update deletes
+// ModifyPlan rejects accepting a risk without a justification. The deprecated
+// SNOOZE counts too: the API stores it as an accepted risk. An update deletes
 // the exception before it creates the new one, so a refusal by the API would
 // leave no exception at all. Exceptions that don't change are left alone.
 func (r *exceptionResource) ModifyPlan(ctx context.Context, req resource.ModifyPlanRequest, resp *resource.ModifyPlanResponse) {
@@ -293,11 +294,12 @@ func (r *exceptionResource) ModifyPlan(ctx context.Context, req resource.ModifyP
 		return
 	}
 
-	if action.ValueString() == "RISK_ACCEPTED" && strings.TrimSpace(justification.ValueString()) == "" {
+	acceptsRisk := action.ValueString() == "RISK_ACCEPTED" || action.ValueString() == "SNOOZE"
+	if acceptsRisk && strings.TrimSpace(justification.ValueString()) == "" {
 		resp.Diagnostics.AddAttributeError(
 			path.Root("justification"),
 			"Missing justification",
-			"Accepting a risk needs a justification. Set 'justification' to the reason for the exception. 'RISK_ACCEPTED' is the default 'action'.",
+			"Accepting a risk needs a justification. Set 'justification' to the reason for the exception. 'RISK_ACCEPTED' is the default 'action', and 'SNOOZE' is stored as 'RISK_ACCEPTED'.",
 		)
 	}
 }

@@ -44,6 +44,10 @@ func TestExceptionModifyPlanJustification(t *testing.T) {
 		{name: "create, not known yet", state: none, plan: exception("RISK_ACCEPTED", tftypes.UnknownValue)},
 		{name: "create with another action", state: none, plan: exception("FALSE_POSITIVE", nil)},
 		{name: "change to accepting the risk", state: exception("WORKAROUND", nil), plan: exception("RISK_ACCEPTED", nil), wantErr: true},
+		{name: "snooze without one", state: none, plan: exception("SNOOZE", nil), wantErr: true},
+		{name: "snooze with one", state: none, plan: exception("SNOOZE", "Fixed next month")},
+		{name: "change a snooze, dropping it", state: exception("SNOOZE", "Fixed next month"), plan: exception("SNOOZE", nil), wantErr: true},
+		{name: "no change to a stored snooze without", state: exception("SNOOZE", nil), plan: exception("SNOOZE", nil)},
 		{name: "no change to a stored one without", state: exception("RISK_ACCEPTED", nil), plan: exception("RISK_ACCEPTED", nil)},
 		{name: "destroy a stored one without", state: exception("RISK_ACCEPTED", nil), plan: none},
 	}
