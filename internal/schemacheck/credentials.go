@@ -11,7 +11,7 @@ import "regexp"
 // credentialName matches attribute names that carry secret material. It is
 // anchored at the end so that identifiers such as service_account_email,
 // credential_mrn or wif_auth_binding_mrn do not match.
-var credentialName = regexp.MustCompile(`(^|_)(token|secret|password|passphrase|credentials?|certificate|pem_file|service_account(_json)?|(private|secret|access|api|service_account)_key)$`)
+var credentialName = regexp.MustCompile(`(^|_)(token|secret|password|passphrase|credentials?(_json)?|certificate|pem_file|service_account(_json)?|(private|secret|access|api|service_account)_key)$`)
 
 // IsCredentialName reports whether a snake_case attribute name looks like it
 // holds secret material. The code generator marks matching attributes
