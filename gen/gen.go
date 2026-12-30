@@ -276,14 +276,19 @@ var credentialOwnedFields = map[string][]string{
 	"Okta":        {"Organization"},
 }
 
-// inlineSecret returns the attribute with the inline secret.
+// inlineSecret returns the attribute with the inline secret. An
+// integrationCredential has only one.
 func inlineSecret(fields map[string]Field) string {
+	var secrets []string
 	for name, f := range fields {
-		if name != "CredentialMrn" && f.MondooType == StringPtrField.MondooType && isSensitiveField(name) {
-			return toSnakeCase(name)
+		if f.MondooType == StringPtrField.MondooType && isSensitiveField(name) {
+			secrets = append(secrets, toSnakeCase(name))
 		}
 	}
-	return ""
+	if len(secrets) != 1 {
+		panic(fmt.Sprintf("want one inline secret next to credential_mrn, got %v", secrets))
+	}
+	return secrets[0]
 }
 
 // credentialExamples are the credentials that the examples reference.

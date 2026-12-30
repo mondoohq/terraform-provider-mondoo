@@ -147,7 +147,7 @@ func (r *credentialResource) Configure(_ context.Context, req resource.Configure
 	r.client = client
 }
 
-// attributeGetter is a plan or a state.
+// attributeGetter is a configuration, a plan or a state.
 type attributeGetter interface {
 	GetAttribute(context.Context, path.Path, any) diag.Diagnostics
 }

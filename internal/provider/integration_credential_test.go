@@ -599,6 +599,12 @@ func TestIntegrationCredentialValidation(t *testing.T) {
 				steps["inline secret without "+o.name] = resource.TestStep{Config: tc.integration(secret), ExpectError: regexp.MustCompile("`" + o.name + "` is required")}
 			}
 		}
+		if tc.credential.inline() == "credentials" {
+			steps["both, unknown object"] = resource.TestStep{
+				Config:      fmt.Sprintf("resource \"terraform_data\" \"test\" {\ninput = { token = %q }\n}\n", tc.secret) + tc.integration(knownRef, "credentials = terraform_data.test.output"),
+				ExpectError: regexp.MustCompile(either),
+			}
+		}
 		if len(tc.credential.owned) > 0 {
 			known := resource.TestStep{Config: tc.integration(knownRef, tc.owned)}
 			unknown := resource.TestStep{Config: credential + tc.integration(ref, tc.owned)}

@@ -182,7 +182,7 @@ func (c integrationCredential) validate(ctx context.Context, config attributeGet
 	counts := func(v types.String) bool {
 		return credentialIsSet(v) && (planning || !v.IsUnknown())
 	}
-	if counts(secret) {
+	if counts(secret) || (planning && inline.IsUnknown()) {
 		diags.AddAttributeError(c.secret, "Conflicting Credentials",
 			fmt.Sprintf("Set either `credential_mrn` or `%s`, not both.", c.inline()))
 	}
