@@ -761,13 +761,14 @@ func TestAccIntegrationSwitchToCredential(t *testing.T) {
 	created := map[string]string{} // integration to the credential that the API made from the inline secret
 
 	var createChecks, updateChecks []plancheck.PlanCheck
-	var same []statecheck.StateCheck
+	var sameBefore, sameAfter []statecheck.StateCheck
 	for _, tc := range cases {
 		inline += tc.withInlineSecret()
 		stored += tc.withStoredCredential("a")
 		createChecks = append(createChecks, plancheck.ExpectResourceAction(tc.address(), plancheck.ResourceActionCreate))
 		updateChecks = append(updateChecks, plancheck.ExpectResourceAction(tc.address(), plancheck.ResourceActionUpdate))
-		same = append(same, newCompareMrn(tc.address()).same())
+		mrn := newCompareMrn(tc.address())
+		sameBefore, sameAfter = append(sameBefore, mrn.same()), append(sameAfter, mrn.same())
 	}
 	noFurtherChange := []plancheck.PlanCheck{plancheck.ExpectEmptyPlan()}
 	eachIntegration := func(check func(tc integrationCredentialCase, s *terraform.State, inUse string) error) resource.TestCheckFunc {
@@ -803,7 +804,7 @@ func TestAccIntegrationSwitchToCredential(t *testing.T) {
 			{
 				Config:            inline,
 				ConfigPlanChecks:  resource.ConfigPlanChecks{PreApply: createChecks, PostApplyPostRefresh: noFurtherChange},
-				ConfigStateChecks: same,
+				ConfigStateChecks: sameBefore,
 				Check: eachIntegration(func(tc integrationCredentialCase, _ *terraform.State, inUse string) error {
 					if inUse == "" {
 						return errors.New("the API did not store the inline secret as a credential")
@@ -815,7 +816,7 @@ func TestAccIntegrationSwitchToCredential(t *testing.T) {
 			{
 				Config:            stored,
 				ConfigPlanChecks:  resource.ConfigPlanChecks{PreApply: updateChecks, PostApplyPostRefresh: noFurtherChange},
-				ConfigStateChecks: same,
+				ConfigStateChecks: sameAfter,
 				Check:             usesStored,
 			},
 			{
