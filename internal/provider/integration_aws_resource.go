@@ -80,15 +80,9 @@ func (m integrationAwsResourceModel) GetConfigurationOptions() *mondoov1.HostedA
 	}
 
 	if m.Credential.Role != nil {
-		var externalID *mondoov1.String
-		externalIDValue := m.Credential.Role.ExternalId.ValueString()
-		if externalIDValue == "" {
-			externalID = mondoov1.NewStringPtr(mondoov1.String(externalIDValue))
-		}
-
 		opts.RoleCredential = &mondoov1.AWSRoleCredential{
 			Role:       mondoov1.String(m.Credential.Role.RoleArn.ValueString()),
-			ExternalId: externalID,
+			ExternalId: OptionalString(m.Credential.Role.ExternalId),
 		}
 	}
 
