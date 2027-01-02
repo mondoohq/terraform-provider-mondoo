@@ -53,7 +53,7 @@ resource "mondoo_integration_shodan" "shodan_integration" {
 
 ### Optional
 
-- `credential_mrn` (String) MRN of the stored credential to authenticate with: the `mrn` of a `mondoo_credential_shodan_api_key`. It has to belong to the same organization or space as the integration. Set either this or `credentials`.
+- `credential_mrn` (String) MRN of the stored credential to authenticate with: the `mrn` of a `mondoo_credential_shodan_api_key`. It has to belong to exactly the same organization or space as the integration: a credential of the organization doesn't work for an integration in one of its spaces. Set either this or `credentials`.
 - `credentials` (Attributes) Inline secret. Set either this or `credential_mrn`. (see [below for nested schema](#nestedatt--credentials))
 - `org_id` (String) Mondoo organization identifier. Set this to create the integration in the organization. Conflicts with `space_id`.
 - `space_id` (String) Mondoo space identifier. If neither `space_id` nor `org_id` is set, the provider space is used.

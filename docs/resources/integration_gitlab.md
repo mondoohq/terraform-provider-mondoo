@@ -64,7 +64,7 @@ resource "mondoo_integration_gitlab" "gitlab_integration" {
 ### Optional
 
 - `base_url` (String) Base URL of the GitLab instance (only set this if your instance is self-hosted).
-- `credential_mrn` (String) MRN of the stored credential to authenticate with: the `mrn` of a `mondoo_credential_gitlab_token`. It has to belong to the same organization or space as the integration. Set either this or `credentials`. Leave out `base_url`, which the credential has its own value for.
+- `credential_mrn` (String) MRN of the stored credential to authenticate with: the `mrn` of a `mondoo_credential_gitlab_token`. It has to belong to exactly the same organization or space as the integration: a credential of the organization doesn't work for an integration in one of its spaces. Set either this or `credentials`. Leave out `base_url`, which the credential has its own value for.
 - `credentials` (Attributes) Inline secret. Set either this or `credential_mrn`. (see [below for nested schema](#nestedatt--credentials))
 - `discovery` (Attributes) (see [below for nested schema](#nestedatt--discovery))
 - `group` (String) Group to assign the integration to (by default all groups are discovered).

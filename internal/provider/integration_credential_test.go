@@ -282,6 +282,20 @@ func (f *fakeIntegrationAPI) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 	}
 }
 
+// mint stores a credential for an inline secret.
+func (f *fakeIntegrationAPI) mint(scope, id, resource string) string {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	c := &fakeCredential{mrn: scope + "/credentials/" + id, scope: scope, name: id, secret: map[string]map[string]string{}}
+	for _, tc := range credentialCases {
+		if tc.suffix == resource {
+			c.secret[tc.input] = map[string]string{}
+		}
+	}
+	f.credentials[c.mrn] = c
+	return c.mrn
+}
+
 // lastRequest returns the options of the last create or update.
 func (f *fakeIntegrationAPI) lastRequest(options string) map[string]any {
 	f.integrations.Lock()
@@ -627,6 +641,79 @@ func TestIntegrationSwitchCredentialReplaces(t *testing.T) {
 				},
 			})
 		})
+	}
+}
+
+// TestIntegrationSwitchCredentialChecked switches an integration that keeps its
+// secret itself to a credential that exists already. Terraform deletes the
+// integration before the API sees the credential, so the plan has to refuse what
+// the API would refuse.
+func TestIntegrationSwitchCredentialChecked(t *testing.T) {
+	const space, organization = spacePrefix + fakeCredentialSpace, orgPrefix + "example-org"
+	for i, tc := range integrationCredentialCases() {
+		accepted := tc.credential.resources[0]
+		for name, c := range map[string]struct {
+			scope, resource string // of the credential
+			before, after   string // where the integration is
+			mrn             string // instead of the credential's own
+			fail            string // error of the lookup
+			want            string // expected error
+			each            bool   // for every integration, not only the first
+		}{
+			"same space":               {scope: space, resource: accepted, each: true},
+			"organization, in a space": {scope: organization, resource: accepted, want: `to\s+exactly\s+the\s+same`, each: true},
+			"same organization":        {scope: organization, resource: accepted, before: `org_id = "example-org"`, after: `org_id = "example-org"`},
+			"space, in an organization": {
+				scope: space, resource: accepted, before: `org_id = "example-org"`, after: `org_id = "example-org"`, want: `to\s+exactly\s+the\s+same`,
+			},
+			"moved with the credential": {scope: organization, resource: accepted, after: `org_id = "example-org"`},
+			"unknown space": {
+				scope: spacePrefix + "other-space", resource: accepted, after: "space_id = terraform_data.space.output",
+			},
+			"other kind":     {scope: space, resource: "slack", want: "is\\s+a\\s+`mondoo_credential_slack`"},
+			"missing":        {scope: space, resource: accepted, mrn: space + "/credentials/missing", want: `doesn't\s+exist`},
+			"not an MRN":     {scope: space, resource: accepted, mrn: "missing", want: `not\s+a\s+credential\s+MRN`},
+			"lookup refused": {scope: space, resource: accepted, fail: "try again", want: `try\s+again`},
+		} {
+			if i > 0 && !c.each {
+				continue
+			}
+			t.Run(tc.name+"/"+name, func(t *testing.T) {
+				t.Parallel()
+				api, _, factories := newFakeIntegrationAPI(t)
+				api.noMint = true
+				mrn := api.mint(c.scope, "known", c.resource)
+				if c.mrn != "" {
+					mrn = c.mrn
+				}
+				if c.fail != "" {
+					api.fail["credentialsV2"] = c.fail
+				}
+				before := tc.integration(tc.owned, tc.inlineSecret(fmt.Sprintf("%q", tc.secret)), c.before)
+				change := resource.TestStep{
+					Config: "resource \"terraform_data\" \"space\" {\ninput = \"other-space\"\n}\n" +
+						tc.integration(fmt.Sprintf("credential_mrn = %q", mrn), c.after),
+				}
+				if c.want == "" {
+					change.ConfigPlanChecks = resource.ConfigPlanChecks{PreApply: []plancheck.PlanCheck{
+						plancheck.ExpectResourceAction(tc.address(), plancheck.ResourceActionReplace),
+					}}
+				} else {
+					change.ExpectError = regexp.MustCompile(`(?s)Can't Replace the Integration.*` + c.want)
+				}
+				steps := []resource.TestStep{{Config: before}, change}
+				if c.want != "" {
+					steps = append(steps, resource.TestStep{
+						Config:           before,
+						ConfigPlanChecks: resource.ConfigPlanChecks{PreApply: []plancheck.PlanCheck{plancheck.ExpectEmptyPlan()}},
+					})
+				}
+				resource.UnitTest(t, resource.TestCase{ProtoV6ProviderFactories: factories, Steps: steps})
+				if want := map[bool]int{true: 2, false: 1}[c.want == ""]; api.created != want {
+					t.Errorf("created %d integrations, want %d", api.created, want)
+				}
+			})
+		}
 	}
 }
 

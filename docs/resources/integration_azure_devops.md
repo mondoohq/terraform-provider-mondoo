@@ -78,7 +78,7 @@ resource "mondoo_integration_azure_devops" "example" {
 ### Optional
 
 - `client_secret` (String, Sensitive) The AzureDevops ClientSecret. Set either this or `credential_mrn`.
-- `credential_mrn` (String) MRN of the stored credential to authenticate with: the `mrn` of a `mondoo_credential_entra_client_secret` or `mondoo_credential_entra_certificate`. It has to belong to the same organization or space as the integration. Set either this or `client_secret`. Leave out `tenant_id` and `service_principal_id`, which the credential has its own value for.
+- `credential_mrn` (String) MRN of the stored credential to authenticate with: the `mrn` of a `mondoo_credential_entra_client_secret` or `mondoo_credential_entra_certificate`. It has to belong to exactly the same organization or space as the integration: a credential of the organization doesn't work for an integration in one of its spaces. Set either this or `client_secret`. Leave out `tenant_id` and `service_principal_id`, which the credential has its own value for.
 - `default_project_name` (String) The AzureDevops DefaultProjectName
 - `org_id` (String) Mondoo organization identifier. Set this to create the integration in the organization. Conflicts with `space_id`.
 - `service_principal_id` (String) The AzureDevops ServicePrincipalId. Required with `client_secret`. Leave it out with `credential_mrn`: the credential has its own value.

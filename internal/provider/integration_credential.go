@@ -138,7 +138,8 @@ func (c integrationCredential) resourceNames() string {
 // attribute is the credential_mrn attribute of the integration.
 func (c integrationCredential) attribute() schema.StringAttribute {
 	description := fmt.Sprintf("MRN of the stored credential to authenticate with: the `mrn` of a %s. "+
-		"It has to belong to the same organization or space as the integration. Set either this or %s.",
+		"It has to belong to exactly the same organization or space as the integration: "+
+		"a credential of the organization doesn't work for an integration in one of its spaces. Set either this or %s.",
 		c.resourceNames(), c.inlineNames())
 	if len(c.owned) > 0 {
 		names := make([]string, len(c.owned))
@@ -323,6 +324,11 @@ func (c integrationCredential) modifyPlan(ctx context.Context, client *ExtendedG
 			return
 		}
 		if inUse == "" {
+			if refusal := c.refusal(ctx, client, req, ref); refusal != "" {
+				resp.Diagnostics.AddAttributeError(path.Root("credential_mrn"), "Can't Replace the Integration", refusal+
+					" The integration stores its secret directly, so Terraform would have to delete it before it creates a new one with this credential.")
+				return
+			}
 			resp.RequiresReplace = append(resp.RequiresReplace, path.Root("credential_mrn"))
 			resp.Diagnostics.AddAttributeWarning(path.Root("credential_mrn"), "Integration Will Be Replaced",
 				c.withReplaceNote("The integration stores its secret directly, and Mondoo can't switch such an integration to a stored credential. "+
@@ -338,6 +344,52 @@ func (c integrationCredential) modifyPlan(ctx context.Context, client *ExtendedG
 					"Mondoo can switch this integration to `credential_mrn` in place.", inUse, secret, c.resourceNames()))
 		}
 	}
+}
+
+// refusal says why the API wouldn't create the integration with the credential
+// ref, or returns an empty string if nothing is known to be wrong. Terraform
+// deletes the old integration first, so the plan has to find out. It can't tell
+// for a credential that the same apply creates.
+func (c integrationCredential) refusal(ctx context.Context, client *ExtendedGqlClient, req resource.ModifyPlanRequest, ref types.String) string {
+	if ref.IsUnknown() {
+		return ""
+	}
+	mrn := ref.ValueString()
+	scope := plannedScope(ctx, client, req)
+	if owner, _, ok := strings.Cut(mrn, "/credentials/"); ok && scope != "" && owner != scope {
+		return fmt.Sprintf("The credential %s belongs to %s, but the integration to %s. Both have to belong to exactly the same organization or space.", mrn, owner, scope)
+	}
+	credential, err := findCredential(ctx, client, mrn)
+	if err != nil {
+		return fmt.Sprintf("Unable to check the credential. Got error: %s.", err)
+	}
+	if credential == nil {
+		return fmt.Sprintf("The credential %s doesn't exist.", mrn)
+	}
+	if !slices.ContainsFunc(credentialSpecs, func(spec credentialSpec) bool {
+		return spec.kind == credential.Kind && slices.Contains(c.resources, spec.suffix)
+	}) {
+		return fmt.Sprintf("The credential %s is a %s, but the integration needs a %s.", mrn, credentialResourceName(credential.Kind), c.resourceNames())
+	}
+	return ""
+}
+
+// plannedScope returns the MRN of the organization or space that the integration
+// is planned in, or an empty string if that isn't known yet.
+func plannedScope(ctx context.Context, client *ExtendedGqlClient, req resource.ModifyPlanRequest) string {
+	var orgID, spaceID, configuredSpaceID types.String
+	diags := req.Plan.GetAttribute(ctx, path.Root("org_id"), &orgID)
+	diags.Append(req.Plan.GetAttribute(ctx, path.Root("space_id"), &spaceID)...)
+	diags.Append(req.Config.GetAttribute(ctx, path.Root("space_id"), &configuredSpaceID)...)
+	// Without a configured space, an unknown space_id is the provider space.
+	if diags.HasError() || orgID.IsUnknown() || configuredSpaceID.IsUnknown() {
+		return ""
+	}
+	scope, _, err := integrationScopeMrn(client, orgID, spaceID)
+	if err != nil {
+		return ""
+	}
+	return scope
 }
 
 func (c integrationCredential) withReplaceNote(detail string) string {

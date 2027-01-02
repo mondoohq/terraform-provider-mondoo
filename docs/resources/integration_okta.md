@@ -94,7 +94,7 @@ resource "mondoo_asset_routing_rule" "okta" {
 
 ### Optional
 
-- `credential_mrn` (String) MRN of the stored credential to authenticate with: the `mrn` of a `mondoo_credential_okta_api_token`. It has to belong to the same organization or space as the integration. Set either this or `token`. Leave out `organization`, which the credential has its own value for.
+- `credential_mrn` (String) MRN of the stored credential to authenticate with: the `mrn` of a `mondoo_credential_okta_api_token`. It has to belong to exactly the same organization or space as the integration: a credential of the organization doesn't work for an integration in one of its spaces. Set either this or `token`. Leave out `organization`, which the credential has its own value for.
 - `org_id` (String) Mondoo organization identifier. Set this to create the integration in the organization. Conflicts with `space_id`.
 - `organization` (String) The Okta Organization. Required with `token`. Leave it out with `credential_mrn`: the credential has its own value.
 - `space_id` (String) Mondoo space identifier. If neither `space_id` nor `org_id` is set, the provider space is used.

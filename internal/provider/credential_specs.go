@@ -22,6 +22,17 @@ type credentialSpec struct {
 	secretInput func(credentialValues) mondoov1.CredentialV2SecretInput
 }
 
+// credentialResourceName names the resource for a credential kind, for a
+// sentence.
+func credentialResourceName(kind mondoov1.CredentialV2Kind) string {
+	for _, spec := range credentialSpecs {
+		if spec.kind == kind {
+			return "`mondoo_credential_" + spec.suffix + "`"
+		}
+	}
+	return string(kind) + " credential"
+}
+
 // credentialField is a field of a credential kind. All of them are strings.
 type credentialField struct {
 	name        string
