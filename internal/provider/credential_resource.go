@@ -147,7 +147,7 @@ func (r *credentialResource) Configure(_ context.Context, req resource.Configure
 	r.client = client
 }
 
-// attributeGetter is a plan or a state.
+// attributeGetter is a configuration, a plan or a state.
 type attributeGetter interface {
 	GetAttribute(context.Context, path.Path, any) diag.Diagnostics
 }
@@ -198,10 +198,10 @@ func (r *credentialResource) Create(ctx context.Context, req resource.CreateRequ
 	resp.Diagnostics.Append(resp.State.SetAttribute(ctx, path.Root("space_id"), spaceID)...)
 }
 
-// find returns the credential, or nil if it doesn't exist. It searches the
-// credential's scope, because the API answers a direct read of a missing
+// findCredential returns the credential, or nil if it doesn't exist. It searches
+// the credential's scope, because the API answers a direct read of a missing
 // credential with PermissionDenied, as it does when access is missing.
-func (r *credentialResource) find(ctx context.Context, mrn string) (*credentialPayload, error) {
+func findCredential(ctx context.Context, client *ExtendedGqlClient, mrn string) (*credentialPayload, error) {
 	scopeMrn, _, ok := strings.Cut(mrn, "/credentials/")
 	if !ok {
 		return nil, fmt.Errorf("%q is not a credential MRN", mrn)
@@ -216,7 +216,7 @@ func (r *credentialResource) find(ctx context.Context, mrn string) (*credentialP
 		"scopeMrn":   mondoov1.ID(scopeMrn),
 		"queryTerms": []mondoov1.String{mondoov1.String(mrn)},
 	}
-	if err := r.client.Query(ctx, &query, variables); err != nil {
+	if err := client.Query(ctx, &query, variables); err != nil {
 		return nil, err
 	}
 	// The search also matches names, so compare the MRN.
@@ -234,7 +234,7 @@ func (r *credentialResource) Read(ctx context.Context, req resource.ReadRequest,
 		return
 	}
 
-	credential, err := r.find(ctx, state["mrn"].ValueString())
+	credential, err := findCredential(ctx, r.client, state["mrn"].ValueString())
 	if err != nil {
 		resp.Diagnostics.AddError("Client Error", fmt.Sprintf("Unable to read credential. Got error: %s", err))
 		return
@@ -342,7 +342,7 @@ func (r *credentialResource) Delete(ctx context.Context, req resource.DeleteRequ
 		return
 	}
 	// The error doesn't tell whether the credential is already gone.
-	if credential, findErr := r.find(ctx, mrn); findErr == nil && credential == nil {
+	if credential, findErr := findCredential(ctx, r.client, mrn); findErr == nil && credential == nil {
 		return
 	}
 	resp.Diagnostics.AddError("Client Error", fmt.Sprintf("Unable to delete credential. Got error: %s", err))

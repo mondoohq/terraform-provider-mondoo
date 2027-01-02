@@ -9,9 +9,7 @@ import (
 	"context"
 	"fmt"
 
-	"github.com/hashicorp/terraform-plugin-framework-validators/resourcevalidator"
 	"github.com/hashicorp/terraform-plugin-framework-validators/stringvalidator"
-	"github.com/hashicorp/terraform-plugin-framework/path"
 	"github.com/hashicorp/terraform-plugin-framework/resource"
 	"github.com/hashicorp/terraform-plugin-framework/resource/schema"
 	"github.com/hashicorp/terraform-plugin-framework/resource/schema/planmodifier"
@@ -26,18 +24,18 @@ import (
 var _ resource.Resource = (*integrationAzureDevopsResource)(nil)
 var _ resource.ResourceWithImportState = (*integrationAzureDevopsResource)(nil)
 var _ resource.ResourceWithConfigValidators = (*integrationAzureDevopsResource)(nil)
+var _ resource.ResourceWithModifyPlan = (*integrationAzureDevopsResource)(nil)
 
-// ConfigValidators requires a stored credential reference or the inline secret: the API
-// rejects a configuration with neither.
 // An organization integration cannot auto-create tickets: the server refuses it.
 func (r *integrationAzureDevopsResource) ConfigValidators(_ context.Context) []resource.ConfigValidator {
 	return []resource.ConfigValidator{
-		resourcevalidator.AtLeastOneOf(
-			path.MatchRoot("credential_mrn"),
-			path.MatchRoot("client_secret"),
-		),
+		integrationAzureDevopsCredential,
 		newOrgAutoCreateValidator("auto_create_tickets"),
 	}
+}
+
+func (r *integrationAzureDevopsResource) ModifyPlan(ctx context.Context, req resource.ModifyPlanRequest, resp *resource.ModifyPlanResponse) {
+	integrationAzureDevopsCredential.modifyPlan(ctx, r.client, req, resp)
 }
 
 func NewIntegrationAzureDevopsResource() resource.Resource {
@@ -88,7 +86,7 @@ func (r *integrationAzureDevopsResource) Metadata(_ context.Context, req resourc
 
 func (r *integrationAzureDevopsResource) Schema(_ context.Context, _ resource.SchemaRequest, resp *resource.SchemaResponse) {
 	resp.Schema = schema.Schema{
-		MarkdownDescription: `AzureDevops integration.` + " " + orgTicketingIntegrationDescription,
+		MarkdownDescription: `AzureDevops integration.` + " " + orgTicketingIntegrationDescription + integrationAzureDevopsCredential.description(),
 		Attributes: map[string]schema.Attribute{
 			"org_id":   integrationOrgIDAttribute(),
 			"space_id": integrationSpaceIDAttribute(),
@@ -116,14 +114,11 @@ func (r *integrationAzureDevopsResource) Schema(_ context.Context, _ resource.Sc
 				Required:            true,
 			},
 			"client_secret": schema.StringAttribute{
-				MarkdownDescription: "The AzureDevops ClientSecret",
+				MarkdownDescription: "The AzureDevops ClientSecret. Set either this or `credential_mrn`.",
 				Optional:            true,
 				Sensitive:           true,
 			},
-			"credential_mrn": schema.StringAttribute{
-				MarkdownDescription: "The AzureDevops CredentialMrn",
-				Optional:            true,
-			},
+			"credential_mrn": integrationAzureDevopsCredential.attribute(),
 			"default_project_name": schema.StringAttribute{
 				MarkdownDescription: "The AzureDevops DefaultProjectName",
 				Optional:            true,
@@ -133,12 +128,12 @@ func (r *integrationAzureDevopsResource) Schema(_ context.Context, _ resource.Sc
 				Required:            true,
 			},
 			"service_principal_id": schema.StringAttribute{
-				MarkdownDescription: "The AzureDevops ServicePrincipalId",
-				Required:            true,
+				MarkdownDescription: "The AzureDevops ServicePrincipalId. Required with `client_secret`. Leave it out with `credential_mrn`: the credential has its own value.",
+				Optional:            true,
 			},
 			"tenant_id": schema.StringAttribute{
-				MarkdownDescription: "The AzureDevops TenantId",
-				Required:            true,
+				MarkdownDescription: "The AzureDevops TenantId. Required with `client_secret`. Leave it out with `credential_mrn`: the credential has its own value.",
+				Optional:            true,
 			},
 		},
 	}

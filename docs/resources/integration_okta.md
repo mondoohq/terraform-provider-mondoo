@@ -4,29 +4,32 @@ page_title: "mondoo_integration_okta Resource - terraform-provider-mondoo"
 subcategory: ""
 description: |-
   Okta integration. Create it in a Mondoo organization (org_id), whose asset routing rules place the assets into spaces, or in a space (space_id).
+  We recommend a stored credential (credential_mrn) over an inline secret (token): several integrations can share it, and you can change it in one place.
+  Moving an existing integration from token to credential_mrn updates it in place if Mondoo already keeps the inline secret as a stored credential, which is the case for newer integrations. Otherwise it replaces the integration. The plan shows which. After an update in place, the credential that Mondoo made from the inline secret is still there, but unused. To go back from credential_mrn to token, you have to recreate the integration, for example with terraform taint.
 ---
 
 # mondoo_integration_okta (Resource)
 
 Okta integration. Create it in a Mondoo organization (`org_id`), whose asset routing rules place the assets into spaces, or in a space (`space_id`).
 
+We recommend a stored credential (`credential_mrn`) over an inline secret (`token`): several integrations can share it, and you can change it in one place.
+
+Moving an existing integration from `token` to `credential_mrn` updates it in place if Mondoo already keeps the inline secret as a stored credential, which is the case for newer integrations. Otherwise it replaces the integration. The plan shows which. After an update in place, the credential that Mondoo made from the inline secret is still there, but unused. To go back from `credential_mrn` to `token`, you have to recreate the integration, for example with `terraform taint`.
+
 ## Example Usage
 
 ```terraform
-variable "credential_mrn" {
-  description = "The Okta CredentialMrn"
+variable "okta_api_token" {
+  description = "Okta API token"
   type        = string
-  default     = null
+  sensitive   = true
 }
-variable "organization" {
-  description = "The Okta Organization"
-  type        = string
-  default     = null
-}
-variable "token" {
-  description = "The Okta Token"
-  type        = string
-  default     = null
+
+# Store the Okta API token in Mondoo
+resource "mondoo_credential_okta_api_token" "example" {
+  name      = "Okta API token"
+  domain    = "dev-123456.okta.com"
+  api_token = var.okta_api_token
 }
 
 provider "mondoo" {
@@ -36,9 +39,7 @@ provider "mondoo" {
 # Set up the Okta integration
 resource "mondoo_integration_okta" "example" {
   name           = "Okta Integration"
-  credential_mrn = var.credential_mrn
-  organization   = var.organization
-  token          = var.token
+  credential_mrn = mondoo_credential_okta_api_token.example.mrn
 }
 ```
 
@@ -55,11 +56,18 @@ variable "okta_token" {
 
 provider "mondoo" {}
 
+# The credential has to belong to the same organization as the integration
+resource "mondoo_credential_okta_api_token" "organization" {
+  org_id    = "your-org-1234567"
+  name      = "Okta API token"
+  domain    = "acme.okta.com"
+  api_token = var.okta_token
+}
+
 resource "mondoo_integration_okta" "organization" {
-  org_id       = "your-org-1234567"
-  name         = "Okta Integration"
-  organization = "acme.okta.com"
-  token        = var.okta_token
+  org_id         = "your-org-1234567"
+  name           = "Okta Integration"
+  credential_mrn = mondoo_credential_okta_api_token.organization.mrn
 }
 
 # Route every asset of this integration into one space
@@ -86,11 +94,11 @@ resource "mondoo_asset_routing_rule" "okta" {
 
 ### Optional
 
-- `credential_mrn` (String) The Okta CredentialMrn
+- `credential_mrn` (String) MRN of the stored credential to authenticate with: the `mrn` of a `mondoo_credential_okta_api_token`. It has to belong to exactly the same organization or space as the integration: a credential of the organization doesn't work for an integration in one of its spaces. Set either this or `token`. Leave out `organization`, which the credential has its own value for.
 - `org_id` (String) Mondoo organization identifier. Set this to create the integration in the organization. Conflicts with `space_id`.
-- `organization` (String) The Okta Organization
+- `organization` (String) The Okta Organization. Required with `token`. Leave it out with `credential_mrn`: the credential has its own value.
 - `space_id` (String) Mondoo space identifier. If neither `space_id` nor `org_id` is set, the provider space is used.
-- `token` (String, Sensitive) The Okta Token
+- `token` (String, Sensitive) The Okta Token. Set either this or `credential_mrn`.
 
 ### Read-Only
 

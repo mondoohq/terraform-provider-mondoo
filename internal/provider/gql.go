@@ -1191,7 +1191,25 @@ type SentinelOneConfigurationOptions struct {
 type Integration struct {
 	Mrn                  string
 	Name                 string
+	Credentials          []IntegrationCredential
 	ConfigurationOptions ClientIntegrationConfigurationOptions `graphql:"configurationOptions"`
+}
+
+// IntegrationCredential is a stored credential that an integration uses.
+type IntegrationCredential struct {
+	Purpose string
+	Mrn     string
+}
+
+// CredentialMrn returns the stored credential that the integration
+// authenticates with, or "" if it stores its own secret or needs none.
+func (i Integration) CredentialMrn() string {
+	for _, c := range i.Credentials {
+		if c.Purpose == "default" {
+			return c.Mrn
+		}
+	}
+	return ""
 }
 
 // SpaceID returns the space where the integration is configured (using the integration MRN).

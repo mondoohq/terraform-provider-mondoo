@@ -9,9 +9,7 @@ import (
 	"context"
 	"fmt"
 
-	"github.com/hashicorp/terraform-plugin-framework-validators/resourcevalidator"
 	"github.com/hashicorp/terraform-plugin-framework-validators/stringvalidator"
-	"github.com/hashicorp/terraform-plugin-framework/path"
 	"github.com/hashicorp/terraform-plugin-framework/resource"
 	"github.com/hashicorp/terraform-plugin-framework/resource/schema"
 	"github.com/hashicorp/terraform-plugin-framework/resource/schema/planmodifier"
@@ -26,16 +24,16 @@ import (
 var _ resource.Resource = (*integrationGoogleWorkspaceResource)(nil)
 var _ resource.ResourceWithImportState = (*integrationGoogleWorkspaceResource)(nil)
 var _ resource.ResourceWithConfigValidators = (*integrationGoogleWorkspaceResource)(nil)
+var _ resource.ResourceWithModifyPlan = (*integrationGoogleWorkspaceResource)(nil)
 
-// ConfigValidators requires a stored credential reference or the inline secret: the API
-// rejects a configuration with neither.
 func (r *integrationGoogleWorkspaceResource) ConfigValidators(_ context.Context) []resource.ConfigValidator {
 	return []resource.ConfigValidator{
-		resourcevalidator.AtLeastOneOf(
-			path.MatchRoot("credential_mrn"),
-			path.MatchRoot("service_account"),
-		),
+		integrationGoogleWorkspaceCredential,
 	}
+}
+
+func (r *integrationGoogleWorkspaceResource) ModifyPlan(ctx context.Context, req resource.ModifyPlanRequest, resp *resource.ModifyPlanResponse) {
+	integrationGoogleWorkspaceCredential.modifyPlan(ctx, r.client, req, resp)
 }
 
 func NewIntegrationGoogleWorkspaceResource() resource.Resource {
@@ -78,7 +76,7 @@ func (r *integrationGoogleWorkspaceResource) Metadata(_ context.Context, req res
 
 func (r *integrationGoogleWorkspaceResource) Schema(_ context.Context, _ resource.SchemaRequest, resp *resource.SchemaResponse) {
 	resp.Schema = schema.Schema{
-		MarkdownDescription: `GoogleWorkspace integration.` + " " + orgScopedIntegrationDescription,
+		MarkdownDescription: `GoogleWorkspace integration.` + " " + orgScopedIntegrationDescription + integrationGoogleWorkspaceCredential.description(),
 		Attributes: map[string]schema.Attribute{
 			"org_id":   integrationOrgIDAttribute(),
 			"space_id": integrationSpaceIDAttribute(),
@@ -97,10 +95,7 @@ func (r *integrationGoogleWorkspaceResource) Schema(_ context.Context, _ resourc
 				},
 			},
 			// GoogleWorkspace options
-			"credential_mrn": schema.StringAttribute{
-				MarkdownDescription: "The GoogleWorkspace CredentialMrn",
-				Optional:            true,
-			},
+			"credential_mrn": integrationGoogleWorkspaceCredential.attribute(),
 			"customer_id": schema.StringAttribute{
 				MarkdownDescription: "The GoogleWorkspace CustomerId",
 				Required:            true,
@@ -110,7 +105,7 @@ func (r *integrationGoogleWorkspaceResource) Schema(_ context.Context, _ resourc
 				Required:            true,
 			},
 			"service_account": schema.StringAttribute{
-				MarkdownDescription: "The GoogleWorkspace ServiceAccount",
+				MarkdownDescription: "The GoogleWorkspace ServiceAccount. Set either this or `credential_mrn`.",
 				Optional:            true,
 				Sensitive:           true,
 			},

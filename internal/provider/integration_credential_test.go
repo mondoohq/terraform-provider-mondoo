@@ -1,0 +1,987 @@
+// Copyright Mondoo, Inc. 2024, 2027
+// SPDX-License-Identifier: BUSL-1.1
+
+package provider
+
+import (
+	"bytes"
+	"context"
+	"encoding/json"
+	"errors"
+	"fmt"
+	"io"
+	"net/http"
+	"net/http/httptest"
+	"regexp"
+	"strings"
+	"sync"
+	"testing"
+
+	"github.com/hashicorp/terraform-plugin-framework/path"
+	"github.com/hashicorp/terraform-plugin-framework/resource/schema"
+	"github.com/hashicorp/terraform-plugin-framework/tfsdk"
+	"github.com/hashicorp/terraform-plugin-go/tfprotov6"
+	"github.com/hashicorp/terraform-plugin-go/tftypes"
+	"github.com/hashicorp/terraform-plugin-testing/helper/resource"
+	"github.com/hashicorp/terraform-plugin-testing/plancheck"
+	"github.com/hashicorp/terraform-plugin-testing/statecheck"
+	"github.com/hashicorp/terraform-plugin-testing/terraform"
+	"github.com/stretchr/testify/assert"
+	"github.com/stretchr/testify/require"
+	mondoov1 "go.mondoo.com/mondoo-go"
+	"go.mondoo.com/mondoo-go/option"
+
+	fwresource "github.com/hashicorp/terraform-plugin-framework/resource"
+)
+
+func TestIntegrationCredentialMrn(t *testing.T) {
+	for name, tc := range map[string]struct{ credentials, want string }{
+		"stored credential": {`[{"purpose":"other","mrn":"other-mrn"},{"purpose":"default","mrn":"default-mrn"}]`, "default-mrn"},
+		"own secret":        {`[]`, ""},
+		"null":              {`null`, ""},
+	} {
+		t.Run(name, func(t *testing.T) {
+			c, got := newGraphqlTestClient(t, `{"data":{"clientIntegration":{"integration":{"mrn":"integration-mrn","credentials":`+tc.credentials+`}}}}`)
+			integration, err := c.GetClientIntegration(context.Background(), "integration-mrn")
+			require.NoError(t, err)
+			assert.Equal(t, tc.want, integration.CredentialMrn())
+			assert.Contains(t, got.Query, "credentials{purpose,mrn}")
+		})
+	}
+}
+
+// integrationCredentialCase is an integration that accepts a stored credential.
+type integrationCredentialCase struct {
+	name       string // mondoo_integration_<name>
+	new        func() fwresource.Resource
+	credential integrationCredential
+	options    string // field of ClientIntegrationConfigurationInput
+	secretKey  string // field of the options that has the inline secret
+	config     string // what the integration needs with either credential
+	owned      string // values that a stored credential has too
+	inline     string // the inline secret, with %s in place of its value
+	secret     string
+	stored     string // attributes of the mondoo_credential_* resource
+}
+
+const testPlaceholderKey = `{"type":"service_account","project_id":"example","client_email":"mondoo@example.iam.gserviceaccount.com","private_key":"placeholder"}`
+
+func integrationCredentialCases() []integrationCredentialCase {
+	return []integrationCredentialCase{
+		{
+			name: "okta", new: NewIntegrationOktaResource, credential: integrationOktaCredential,
+			options: "oktaConfigurationOptions", secretKey: "token",
+			owned:  `organization = "dev-123456.okta.com"`,
+			inline: `token = %s`, secret: "placeholder-1",
+			stored: "domain = \"dev-123456.okta.com\"\napi_token = \"placeholder\"",
+		},
+		{
+			name: "google_workspace", new: NewIntegrationGoogleWorkspaceResource, credential: integrationGoogleWorkspaceCredential,
+			options: "googleWorkspaceConfigurationOptions", secretKey: "serviceAccount",
+			config: "customer_id = \"C0123\"\nimpersonated_user_email = \"admin@example.com\"",
+			inline: `service_account = %s`, secret: testPlaceholderKey,
+			stored: fmt.Sprintf("credentials_json = %q", testPlaceholderKey),
+		},
+		{
+			name: "azure_devops", new: NewIntegrationAzureDevopsResource, credential: integrationAzureDevopsCredential,
+			options: "azureDevopsConfigurationOptions", secretKey: "clientSecret",
+			config: "auto_close_tickets = false\nauto_create_tickets = false\norganization_url = \"https://dev.azure.com/tf-acc\"",
+			owned: "tenant_id = \"11111111-1111-1111-1111-111111111111\"\n" +
+				"service_principal_id = \"22222222-2222-2222-2222-222222222222\"",
+			inline: `client_secret = %s`, secret: "placeholder-1",
+			stored: "tenant_id = \"11111111-1111-1111-1111-111111111111\"\n" +
+				"client_id = \"22222222-2222-2222-2222-222222222222\"\nclient_secret = \"placeholder\"",
+		},
+		{
+			name: "slack", new: NewIntegrationSlackResource, credential: integrationSlackCredential,
+			options: "slackConfigurationOptions", secretKey: "slackToken",
+			inline: `slack_token = %s`, secret: "xoxa-1234567890abc",
+			stored: `bot_token = "placeholder"`,
+		},
+		{
+			name: "shodan", new: NewIntegrationShodanResource, credential: integrationShodanCredential,
+			options: "shodanConfigurationOptions", secretKey: "token",
+			config: `targets = ["8.8.8.8"]`,
+			inline: "credentials = {\n token = %s\n}", secret: "placeholder-1",
+			stored: `api_key = "placeholder"`,
+		},
+		{
+			name: "github", new: NewIntegrationGithubResource, credential: integrationGithubCredential,
+			options: "githubConfigurationOptions", secretKey: "token",
+			config: `owner = "lunalectric"`,
+			inline: "credentials = {\n token = %s\n}", secret: fakeGithubClassicToken(),
+			stored: `token = "placeholder"`,
+		},
+		{
+			name: "gitlab", new: NewIntegrationGitlabResource, credential: integrationGitlabCredential,
+			options: "gitlabConfigurationOptions", secretKey: "token",
+			owned:  `base_url = "https://gitlab.example.com"`,
+			inline: "credentials = {\n token = %s\n}", secret: "placeholder-1",
+			stored: "token = \"placeholder\"\nbase_url = \"https://gitlab.example.com\"",
+		},
+	}
+}
+
+func (c integrationCredentialCase) address() string {
+	return "mondoo_integration_" + c.name + ".test"
+}
+
+func (c integrationCredentialCase) credentialAddress(name string) string {
+	return "mondoo_credential_" + c.credential.resources[0] + "." + name
+}
+
+func (c integrationCredentialCase) integration(attributes ...string) string {
+	return fmt.Sprintf("resource \"mondoo_integration_%s\" \"test\" {\nname = \"credential-test\"\n%s\n%s\n}\n",
+		c.name, c.config, strings.Join(attributes, "\n"))
+}
+
+func (c integrationCredentialCase) inlineSecret(expression string) string {
+	return fmt.Sprintf(c.inline, expression)
+}
+
+func (c integrationCredentialCase) withInlineSecret() string {
+	return c.integration(c.owned, c.inlineSecret(fmt.Sprintf("%q", c.secret)))
+}
+
+// storedCredential returns the configuration of a credential, and the
+// attribute that references it.
+func (c integrationCredentialCase) storedCredential(name string) (config, ref string) {
+	return fmt.Sprintf("resource \"mondoo_credential_%s\" %q {\nname = \"credential-test-%s-%s\"\n%s\n}\n", c.credential.resources[0], name, c.name, name, c.stored),
+		"credential_mrn = " + c.credentialAddress(name) + ".mrn"
+}
+
+func (c integrationCredentialCase) withStoredCredential(name string) string {
+	config, ref := c.storedCredential(name)
+	return config + c.integration(ref)
+}
+
+// secretKeys are the request fields that hold an inline secret.
+func secretKeys() (keys []string) {
+	for _, tc := range integrationCredentialCases() {
+		keys = append(keys, tc.secretKey)
+	}
+	return keys
+}
+
+// fakeIntegrationAPI adds integrations to fakeCredentialAPI. Like the real API,
+// it stores an inline secret as a credential of its own (minted), writes a new
+// inline secret into the credential in use, and refuses to switch an
+// integration that keeps its secret itself.
+type fakeIntegrationAPI struct {
+	*fakeCredentialAPI
+	integrations sync.Mutex
+	noMint       bool
+	failReads    bool
+	created      int
+	inUse        map[string]string           // integration to credential
+	overwritten  []string                    // credentials that an inline secret was written into
+	requests     []map[string]map[string]any // configuration options received
+}
+
+func (f *fakeIntegrationAPI) ServeHTTP(w http.ResponseWriter, r *http.Request) {
+	body, err := io.ReadAll(r.Body)
+	if err != nil {
+		http.Error(w, err.Error(), http.StatusBadRequest)
+		return
+	}
+	var req graphqlRequest
+	var input struct {
+		Mrn, ScopeMrn        string
+		ConfigurationOptions map[string]map[string]any
+	}
+	if err := json.Unmarshal(body, &req); err != nil {
+		http.Error(w, err.Error(), http.StatusBadRequest)
+		return
+	}
+	if credentialOperation.MatchString(req.Query) {
+		r.Body = io.NopCloser(bytes.NewReader(body))
+		f.fakeCredentialAPI.ServeHTTP(w, r)
+		return
+	}
+	if raw, ok := req.Variables["input"]; ok {
+		if err := json.Unmarshal(raw, &input); err != nil {
+			http.Error(w, err.Error(), http.StatusBadRequest)
+			return
+		}
+	}
+
+	f.integrations.Lock()
+	defer f.integrations.Unlock()
+	w.Header().Set("Content-Type", "application/json")
+	fail := func(message string) {
+		_ = json.NewEncoder(w).Encode(map[string]any{"errors": []any{map[string]any{"message": message}}})
+	}
+	answer := func(operation string, data map[string]any) {
+		_ = json.NewEncoder(w).Encode(map[string]any{"data": map[string]any{operation: data}})
+	}
+
+	var ref, secret string
+	for _, options := range input.ConfigurationOptions {
+		ref, _ = options["credentialMrn"].(string)
+		for _, key := range secretKeys() {
+			if v, _ := options[key].(string); v != "" {
+				secret = v
+			}
+		}
+		f.requests = append(f.requests, input.ConfigurationOptions)
+	}
+	if ref != "" && secret != "" {
+		fail("mutually exclusive")
+		return
+	}
+
+	switch {
+	case strings.Contains(req.Query, "createClientIntegration("):
+		if ref == "" && secret == "" {
+			fail("a credential is required")
+			return
+		}
+		f.created++
+		mrn := fmt.Sprintf("//integration.api.mondoo.app/spaces/%s/integrations/i%d", fakeCredentialSpace, f.created)
+		if ref == "" && !f.noMint {
+			ref = "minted-" + mrn
+		}
+		f.inUse[mrn] = ref
+		answer("createClientIntegration", map[string]any{"integration": map[string]any{"mrn": mrn, "name": "credential-test"}})
+	case strings.Contains(req.Query, "updateClientIntegrationConfiguration("):
+		current := f.inUse[input.Mrn]
+		switch {
+		case ref != "" && current == "":
+			fail("a separate migration")
+			return
+		case ref != "":
+			f.inUse[input.Mrn] = ref
+		case secret != "" && current != "":
+			f.overwritten = append(f.overwritten, current)
+		}
+		answer("updateClientIntegrationConfiguration", map[string]any{"name": "credential-test"})
+	case strings.Contains(req.Query, "deleteClientIntegration("):
+		delete(f.inUse, input.Mrn)
+		answer("deleteClientIntegration", map[string]any{"mrn": input.Mrn})
+	case strings.Contains(req.Query, "triggerAction("):
+		answer("triggerAction", map[string]any{"mrn": "mrn"})
+	case strings.Contains(req.Query, "clientIntegration("):
+		var mrn string
+		_ = json.Unmarshal(req.Variables["mrn"], &mrn)
+		asksCredentials := strings.Contains(req.Query, "credentials{")
+		if f.failReads && asksCredentials {
+			fail("try again")
+			return
+		}
+		integration := map[string]any{"configurationOptions": map[string]any{}}
+		if asksCredentials {
+			credentials := []any{}
+			if inUse := f.inUse[mrn]; inUse != "" {
+				credentials = append(credentials, map[string]any{"purpose": "default", "mrn": inUse})
+			}
+			integration["mrn"], integration["name"], integration["credentials"] = mrn, "credential-test", credentials
+		}
+		answer("clientIntegration", map[string]any{"integration": integration})
+	default:
+		fail("unexpected request: " + req.Query)
+	}
+}
+
+// mint stores a credential for an inline secret.
+func (f *fakeIntegrationAPI) mint(scope, id, resource string) string {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	c := &fakeCredential{mrn: scope + "/credentials/" + id, scope: scope, name: id, secret: map[string]map[string]string{}}
+	for _, tc := range credentialCases {
+		if tc.suffix == resource {
+			c.secret[tc.input] = map[string]string{}
+		}
+	}
+	f.credentials[c.mrn] = c
+	return c.mrn
+}
+
+// lastRequest returns the options of the last create or update.
+func (f *fakeIntegrationAPI) lastRequest(options string) map[string]any {
+	f.integrations.Lock()
+	defer f.integrations.Unlock()
+	if len(f.requests) == 0 {
+		return nil
+	}
+	return f.requests[len(f.requests)-1][options]
+}
+
+// planRecorder collects the warnings of every plan, which terraform-plugin-testing
+// has no check for.
+type planRecorder struct {
+	mu       sync.Mutex
+	warnings []string
+}
+
+func (p *planRecorder) take() []string {
+	p.mu.Lock()
+	defer p.mu.Unlock()
+	warnings := p.warnings
+	p.warnings = nil
+	return warnings
+}
+
+type recordingServer struct {
+	tfprotov6.ProviderServer
+	t        *testing.T
+	recorder *planRecorder
+}
+
+func (s recordingServer) ValidateResourceConfig(ctx context.Context, req *tfprotov6.ValidateResourceConfigRequest) (*tfprotov6.ValidateResourceConfigResponse, error) {
+	resp, err := s.ProviderServer.ValidateResourceConfig(ctx, req)
+	if resp != nil {
+		s.checkNoSecrets(req.TypeName, resp.Diagnostics)
+	}
+	return resp, err
+}
+
+// checkNoSecrets fails the test if a message points at an inline secret, or at
+// an object that has one. Terraform prints the source of what a message points
+// at, also if it is sensitive.
+func (s recordingServer) checkNoSecrets(typeName string, diags []*tfprotov6.Diagnostic) {
+	for _, tc := range integrationCredentialCases() {
+		if tc.address() != typeName+".test" {
+			continue
+		}
+		for _, d := range diags {
+			var names []string
+			for _, step := range d.Attribute.Steps() {
+				names = append(names, fmt.Sprint(step))
+			}
+			at := strings.Join(names, ".")
+			for _, option := range tc.credential.inline {
+				for _, secret := range option.secrets {
+					if at != "" && strings.HasPrefix(secret.String()+".", at+".") {
+						s.t.Errorf("%s: %q points at %s, so Terraform prints the secret", tc.name, d.Summary, at)
+					}
+				}
+			}
+		}
+	}
+}
+
+func (s recordingServer) PlanResourceChange(ctx context.Context, req *tfprotov6.PlanResourceChangeRequest) (*tfprotov6.PlanResourceChangeResponse, error) {
+	resp, err := s.ProviderServer.PlanResourceChange(ctx, req)
+	if resp != nil {
+		s.checkNoSecrets(req.TypeName, resp.Diagnostics)
+		s.recorder.mu.Lock()
+		defer s.recorder.mu.Unlock()
+		for _, d := range resp.Diagnostics {
+			if d.Severity == tfprotov6.DiagnosticSeverityWarning {
+				s.recorder.warnings = append(s.recorder.warnings, d.Summary)
+			}
+		}
+	}
+	return resp, err
+}
+
+func newFakeIntegrationAPI(t *testing.T) (*fakeIntegrationAPI, *planRecorder, map[string]func() (tfprotov6.ProviderServer, error)) {
+	t.Helper()
+	api := &fakeIntegrationAPI{
+		fakeCredentialAPI: &fakeCredentialAPI{credentials: map[string]*fakeCredential{}, fail: map[string]string{}},
+		inUse:             map[string]string{},
+	}
+	srv := httptest.NewServer(api)
+	t.Cleanup(srv.Close)
+	client, err := mondoov1.NewClient(option.WithEndpoint(srv.URL), option.WithoutAuthentication())
+	require.NoError(t, err)
+
+	recorder := &planRecorder{}
+	newServer := fakeCredentialFactories(&ExtendedGqlClient{Client: client, space: fakeCredentialSpace})["mondoo"]
+	return api, recorder, map[string]func() (tfprotov6.ProviderServer, error){
+		"mondoo": func() (tfprotov6.ProviderServer, error) {
+			server, err := newServer()
+			return recordingServer{server, t, recorder}, err
+		},
+	}
+}
+
+const (
+	recommendedWarning = "Stored Credential Recommended"
+	replacedWarning    = "Integration Will Be Replaced"
+	uncheckedWarning   = "Unable to Check the Integration"
+	noEffectWarning    = "Attribute Has No Effect"
+)
+
+func TestIntegrationCredentialSpecs(t *testing.T) {
+	known := map[string]bool{}
+	for _, spec := range credentialSpecs {
+		known[spec.suffix] = true
+	}
+	for _, tc := range integrationCredentialCases() {
+		t.Run(tc.name, func(t *testing.T) {
+			resp := &fwresource.SchemaResponse{}
+			tc.new().Schema(context.Background(), fwresource.SchemaRequest{}, resp)
+			require.False(t, resp.Schema.ValidateImplementation(context.Background()).HasError())
+
+			for _, name := range tc.credential.resources {
+				assert.True(t, known[name], "mondoo_credential_%s does not exist", name)
+			}
+			require.Contains(t, resp.Schema.Attributes, "credential_mrn")
+			for _, option := range tc.credential.inline {
+				attribute, diags := resp.Schema.AttributeAtPath(context.Background(), option.path)
+				require.False(t, diags.HasError(), diags)
+				assert.True(t, attribute.IsOptional(), "%s is optional", option.path)
+				for _, p := range option.secrets {
+					secret, diags := resp.Schema.AttributeAtPath(context.Background(), p)
+					require.False(t, diags.HasError(), diags)
+					assert.True(t, secret.IsSensitive(), "%s is sensitive", p)
+				}
+			}
+			for _, o := range tc.credential.owned {
+				attribute, ok := resp.Schema.Attributes[o.name].(schema.StringAttribute)
+				require.True(t, ok, o.name)
+				assert.True(t, attribute.Optional, "%s is optional", o.name)
+			}
+		})
+	}
+}
+
+// TestIntegrationCredentialCasesAreComplete makes sure that the tests of this
+// file cover every resource with a credential_mrn.
+func TestIntegrationCredentialCasesAreComplete(t *testing.T) {
+	ctx := context.Background()
+	covered := map[string]bool{}
+	for _, tc := range integrationCredentialCases() {
+		covered["mondoo_integration_"+tc.name] = true
+	}
+	for _, newResource := range New("test")().Resources(ctx) {
+		r := newResource()
+		name, s := &fwresource.MetadataResponse{}, &fwresource.SchemaResponse{}
+		r.Metadata(ctx, fwresource.MetadataRequest{ProviderTypeName: "mondoo"}, name)
+		r.Schema(ctx, fwresource.SchemaRequest{}, s)
+		if _, ok := s.Schema.Attributes["credential_mrn"]; ok {
+			assert.True(t, covered[name.TypeName], "add %s to integrationCredentialCases", name.TypeName)
+		}
+	}
+}
+
+// TestIntegrationCredentialOptions validates an integration with several inline
+// options: two in the same object, one of them without a secret, and one next
+// to it.
+func TestIntegrationCredentialOptions(t *testing.T) {
+	ctx := context.Background()
+	object := path.Root("credentials")
+	c := integrationCredential{
+		resources: []string{"aws"},
+		inline: []inlineCredential{
+			{path: object.AtName("key"), secrets: []path.Path{object.AtName("key").AtName("secret_key")}},
+			{path: object.AtName("role")},
+			{path: path.Root("inline_key"), secrets: []path.Path{path.Root("inline_key")}},
+		},
+	}
+	key := schema.SingleNestedAttribute{Optional: true, Attributes: map[string]schema.Attribute{
+		"secret_key": schema.StringAttribute{Optional: true, Sensitive: true},
+	}}
+	s := schema.Schema{Attributes: map[string]schema.Attribute{
+		"credential_mrn": c.attribute(),
+		"inline_key":     schema.StringAttribute{Optional: true, Sensitive: true},
+		"credentials": schema.SingleNestedAttribute{Optional: true, Attributes: map[string]schema.Attribute{
+			"key": key, "role": schema.StringAttribute{Optional: true},
+		}},
+	}}
+	root := s.Type().TerraformType(ctx).(tftypes.Object)
+	credentialsType := root.AttributeTypes["credentials"].(tftypes.Object)
+	keyType := credentialsType.AttributeTypes["key"]
+	str := func(v any) tftypes.Value { return tftypes.NewValue(tftypes.String, v) }
+	noKey := tftypes.NewValue(keyType, nil)
+	secretKey := tftypes.NewValue(keyType, map[string]tftypes.Value{"secret_key": str("placeholder")})
+	credentials := func(key, role tftypes.Value) tftypes.Value {
+		return tftypes.NewValue(credentialsType, map[string]tftypes.Value{"key": key, "role": role})
+	}
+	none, unknown := tftypes.NewValue(credentialsType, nil), tftypes.NewValue(credentialsType, tftypes.UnknownValue)
+
+	const missing, conflict = "Missing Credential", "Conflicting Credentials"
+	for name, tc := range map[string]struct {
+		ref, inlineKey any
+		credentials    tftypes.Value
+		validate, plan string // expected error
+		secret         string // recommended to be replaced
+	}{
+		"nothing":                     {credentials: none, validate: missing, plan: missing},
+		"empty object":                {credentials: credentials(noKey, str(nil)), validate: missing, plan: missing},
+		"reference":                   {ref: "mrn", credentials: none},
+		"secret":                      {credentials: credentials(secretKey, str(nil)), secret: "credentials.key.secret_key"},
+		"option without a secret":     {credentials: credentials(noKey, str("role"))},
+		"secret next to the object":   {inlineKey: "placeholder", credentials: none, secret: "inline_key"},
+		"two options in the object":   {credentials: credentials(secretKey, str("role")), validate: conflict, plan: conflict, secret: "credentials.key.secret_key"},
+		"two options, not the same":   {inlineKey: "placeholder", credentials: credentials(noKey, str("role")), validate: conflict, plan: conflict, secret: "inline_key"},
+		"reference and no secret":     {ref: "mrn", credentials: credentials(noKey, str("role")), validate: conflict, plan: conflict},
+		"unknown object":              {credentials: unknown},
+		"reference, unknown object":   {ref: "mrn", credentials: unknown, plan: conflict},
+		"unknown reference and a key": {ref: tftypes.UnknownValue, inlineKey: "placeholder", credentials: none, plan: conflict, secret: "inline_key"},
+	} {
+		t.Run(name, func(t *testing.T) {
+			config := tfsdk.Config{Schema: s, Raw: tftypes.NewValue(root, map[string]tftypes.Value{
+				"credential_mrn": str(tc.ref), "inline_key": str(tc.inlineKey), "credentials": tc.credentials,
+			})}
+			for planning, want := range map[bool]string{false: tc.validate, true: tc.plan} {
+				var got []string
+				for _, d := range c.validate(ctx, config, planning) {
+					got = append(got, d.Summary())
+				}
+				assert.Equal(t, want, strings.Join(got, ", "), "planning: %t", planning)
+			}
+			secret, diags := c.changedSecret(ctx, config, nil)
+			require.False(t, diags.HasError(), diags)
+			if tc.secret == "" {
+				assert.Nil(t, secret)
+			} else if assert.NotNil(t, secret) {
+				assert.Equal(t, tc.secret, secret.String())
+			}
+		})
+	}
+}
+
+// TestIntegrationSwitchCredential walks an integration through every change
+// between an inline secret and stored credentials.
+func TestIntegrationSwitchCredential(t *testing.T) {
+	for _, tc := range integrationCredentialCases() {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
+			api, plans, factories := newFakeIntegrationAPI(t)
+			mrn := newCompareMrn(tc.address())
+			inline := tc.withInlineSecret()
+			a, _ := tc.storedCredential("a")
+
+			sent := func(wantSecret any, wantRef bool) resource.TestCheckFunc {
+				return func(*terraform.State) error {
+					options := api.lastRequest(tc.options)
+					ref, _ := options["credentialMrn"].(string)
+					if options[tc.secretKey] != wantSecret || (ref != "") != wantRef {
+						return fmt.Errorf("unexpected credentials in the request: %v", options)
+					}
+					return nil
+				}
+			}
+			warned := func(want ...string) resource.TestCheckFunc {
+				return func(*terraform.State) error {
+					got := plans.take()
+					for _, w := range want {
+						if !strings.Contains(strings.Join(got, "\n"), w) {
+							return fmt.Errorf("no warning %q in %q", w, got)
+						}
+					}
+					if len(want) == 0 && len(got) > 0 {
+						return fmt.Errorf("unexpected warnings %q", got)
+					}
+					return nil
+				}
+			}
+
+			resource.UnitTest(t, resource.TestCase{
+				ProtoV6ProviderFactories: factories,
+				Steps: []resource.TestStep{
+					{
+						Config:            inline,
+						ConfigPlanChecks:  expectAction(tc.address(), plancheck.ResourceActionCreate),
+						ConfigStateChecks: []statecheck.StateCheck{mrn.same()},
+						Check:             resource.ComposeTestCheckFunc(sent(tc.secret, false), warned(recommendedWarning)),
+					},
+					{
+						// Unrelated changes don't repeat the recommendation.
+						Config:           strings.Replace(inline, "credential-test", "renamed", 1),
+						ConfigPlanChecks: expectAction(tc.address(), plancheck.ResourceActionUpdate),
+						Check:            warned(),
+					},
+					{
+						// The credential is created in the same apply, so its mrn is unknown.
+						Config:            tc.withStoredCredential("a"),
+						ConfigPlanChecks:  expectAction(tc.address(), plancheck.ResourceActionUpdate),
+						ConfigStateChecks: []statecheck.StateCheck{mrn.same()},
+						Check: resource.ComposeTestCheckFunc(sent(nil, true), warned(),
+							resource.TestCheckResourceAttrPair(tc.address(), "credential_mrn", tc.credentialAddress("a"), "mrn")),
+					},
+					{
+						Config:            a + tc.withStoredCredential("b"),
+						ConfigPlanChecks:  expectAction(tc.address(), plancheck.ResourceActionUpdate),
+						ConfigStateChecks: []statecheck.StateCheck{mrn.same()},
+						Check: resource.ComposeTestCheckFunc(sent(nil, true), warned(),
+							resource.TestCheckResourceAttrPair(tc.address(), "credential_mrn", tc.credentialAddress("b"), "mrn")),
+					},
+					{
+						Config:      inline,
+						ExpectError: regexp.MustCompile(`Can't Go Back to an Inline Secret`),
+					},
+					{
+						Config:           inline,
+						Taint:            []string{tc.address()},
+						ConfigPlanChecks: expectAction(tc.address(), plancheck.ResourceActionReplace),
+						Check:            sent(tc.secret, false),
+					},
+				},
+			})
+			for _, credential := range api.overwritten {
+				assert.Contains(t, credential, "minted-", "an inline secret was written into a managed credential")
+			}
+		})
+	}
+}
+
+func TestIntegrationSwitchCredentialReplaces(t *testing.T) {
+	for _, tc := range integrationCredentialCases() {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
+			api, plans, factories := newFakeIntegrationAPI(t)
+			api.noMint = true
+			resource.UnitTest(t, resource.TestCase{
+				ProtoV6ProviderFactories: factories,
+				Steps: []resource.TestStep{
+					{Config: tc.withInlineSecret()},
+					{
+						Config:           tc.withStoredCredential("a"),
+						ConfigPlanChecks: expectAction(tc.address(), plancheck.ResourceActionReplace),
+						Check: func(*terraform.State) error {
+							if got := plans.take(); !strings.Contains(strings.Join(got, "\n"), replacedWarning) {
+								return fmt.Errorf("no warning %q in %q", replacedWarning, got)
+							}
+							return nil
+						},
+					},
+				},
+			})
+		})
+	}
+}
+
+// TestIntegrationSwitchCredentialChecked switches an integration that keeps its
+// secret itself to a credential that exists already. Terraform deletes the
+// integration before the API sees the credential, so the plan has to refuse what
+// the API would refuse.
+func TestIntegrationSwitchCredentialChecked(t *testing.T) {
+	const space, organization = spacePrefix + fakeCredentialSpace, orgPrefix + "example-org"
+	for i, tc := range integrationCredentialCases() {
+		accepted := tc.credential.resources[0]
+		for name, c := range map[string]struct {
+			scope, resource string // of the credential
+			before, after   string // where the integration is
+			mrn             string // instead of the credential's own
+			fail            string // error of the lookup
+			want            string // expected error
+			each            bool   // for every integration, not only the first
+		}{
+			"same space":               {scope: space, resource: accepted, each: true},
+			"organization, in a space": {scope: organization, resource: accepted, want: `to\s+exactly\s+the\s+same`, each: true},
+			"same organization":        {scope: organization, resource: accepted, before: `org_id = "example-org"`, after: `org_id = "example-org"`},
+			"space, in an organization": {
+				scope: space, resource: accepted, before: `org_id = "example-org"`, after: `org_id = "example-org"`, want: `to\s+exactly\s+the\s+same`,
+			},
+			"moved with the credential": {scope: organization, resource: accepted, after: `org_id = "example-org"`},
+			"unknown space": {
+				scope: spacePrefix + "other-space", resource: accepted, after: "space_id = terraform_data.space.output",
+			},
+			"other kind":     {scope: space, resource: "slack", want: "is\\s+a\\s+`mondoo_credential_slack`"},
+			"missing":        {scope: space, resource: accepted, mrn: space + "/credentials/missing", want: `doesn't\s+exist`},
+			"not an MRN":     {scope: space, resource: accepted, mrn: "missing", want: `not\s+a\s+credential\s+MRN`},
+			"lookup refused": {scope: space, resource: accepted, fail: "try again", want: `try\s+again`},
+		} {
+			if i > 0 && !c.each {
+				continue
+			}
+			t.Run(tc.name+"/"+name, func(t *testing.T) {
+				t.Parallel()
+				api, _, factories := newFakeIntegrationAPI(t)
+				api.noMint = true
+				mrn := api.mint(c.scope, "known", c.resource)
+				if c.mrn != "" {
+					mrn = c.mrn
+				}
+				if c.fail != "" {
+					api.fail["credentialsV2"] = c.fail
+				}
+				before := tc.integration(tc.owned, tc.inlineSecret(fmt.Sprintf("%q", tc.secret)), c.before)
+				change := resource.TestStep{
+					Config: "resource \"terraform_data\" \"space\" {\ninput = \"other-space\"\n}\n" +
+						tc.integration(fmt.Sprintf("credential_mrn = %q", mrn), c.after),
+				}
+				if c.want == "" {
+					change.ConfigPlanChecks = resource.ConfigPlanChecks{PreApply: []plancheck.PlanCheck{
+						plancheck.ExpectResourceAction(tc.address(), plancheck.ResourceActionReplace),
+					}}
+				} else {
+					change.ExpectError = regexp.MustCompile(`(?s)Can't Replace the Integration.*` + c.want)
+				}
+				steps := []resource.TestStep{{Config: before}, change}
+				if c.want != "" {
+					steps = append(steps, resource.TestStep{
+						Config:           before,
+						ConfigPlanChecks: resource.ConfigPlanChecks{PreApply: []plancheck.PlanCheck{plancheck.ExpectEmptyPlan()}},
+					})
+				}
+				resource.UnitTest(t, resource.TestCase{ProtoV6ProviderFactories: factories, Steps: steps})
+				if want := map[bool]int{true: 2, false: 1}[c.want == ""]; api.created != want {
+					t.Errorf("created %d integrations, want %d", api.created, want)
+				}
+			})
+		}
+	}
+}
+
+// TestIntegrationSwitchCredentialUnchecked fails the lookup: the plan must not
+// replace the integration.
+func TestIntegrationSwitchCredentialUnchecked(t *testing.T) {
+	tc := integrationCredentialCases()[0]
+	api, plans, factories := newFakeIntegrationAPI(t)
+	resource.UnitTest(t, resource.TestCase{
+		ProtoV6ProviderFactories: factories,
+		Steps: []resource.TestStep{
+			{Config: tc.withInlineSecret()},
+			{
+				PreConfig:        func() { api.failReads = true },
+				Config:           tc.withStoredCredential("a"),
+				ConfigPlanChecks: expectAction(tc.address(), plancheck.ResourceActionUpdate),
+				Check: func(*terraform.State) error {
+					if got := plans.take(); !strings.Contains(strings.Join(got, "\n"), uncheckedWarning) {
+						return fmt.Errorf("no warning %q in %q", uncheckedWarning, got)
+					}
+					return nil
+				},
+			},
+		},
+	})
+}
+
+// TestIntegrationInlineSecretChange recommends a stored credential when the
+// secret of a credential in use changes, but not where that can't be done in
+// place.
+func TestIntegrationInlineSecretChange(t *testing.T) {
+	tc := integrationCredentialCases()[0]
+	for name, noMint := range map[string]bool{"stored by the API": false, "kept by the integration": true} {
+		t.Run(name, func(t *testing.T) {
+			t.Parallel()
+			api, plans, factories := newFakeIntegrationAPI(t)
+			api.noMint = noMint
+			resource.UnitTest(t, resource.TestCase{
+				ProtoV6ProviderFactories: factories,
+				Steps: []resource.TestStep{
+					{Config: tc.withInlineSecret()},
+					{
+						PreConfig:        func() { plans.take() },
+						Config:           tc.integration(tc.owned, tc.inlineSecret(`"placeholder-2"`)),
+						ConfigPlanChecks: expectAction(tc.address(), plancheck.ResourceActionUpdate),
+						Check: func(*terraform.State) error {
+							if got := strings.Contains(strings.Join(plans.take(), "\n"), recommendedWarning); got == noMint {
+								return fmt.Errorf("recommended a stored credential: %t", got)
+							}
+							return nil
+						},
+					},
+				},
+			})
+		})
+	}
+}
+
+// TestIntegrationCredentialImport imports an integration that has an inline
+// secret in its configuration. The import must not store the credential in use:
+// the plan would refuse to go back from it.
+func TestIntegrationCredentialImport(t *testing.T) {
+	for _, tc := range integrationCredentialCases() {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
+			api, _, factories := newFakeIntegrationAPI(t)
+			const mrn = "//integration.api.mondoo.app/spaces/" + fakeCredentialSpace + "/integrations/existing"
+			api.inUse[mrn] = "minted-" + mrn
+			resource.UnitTest(t, resource.TestCase{
+				ProtoV6ProviderFactories: factories,
+				Steps: []resource.TestStep{
+					{
+						Config:             tc.withInlineSecret(),
+						ResourceName:       tc.address(),
+						ImportState:        true,
+						ImportStateId:      mrn,
+						ImportStatePersist: true,
+						ImportStateCheck: func(states []*terraform.InstanceState) error {
+							if got := states[0].Attributes["credential_mrn"]; got != "" {
+								return fmt.Errorf("imported credential_mrn %q", got)
+							}
+							return nil
+						},
+					},
+					{
+						Config: tc.withInlineSecret(),
+						Check:  resource.TestCheckResourceAttr(tc.address(), "mrn", mrn),
+					},
+				},
+			})
+		})
+	}
+}
+
+func TestIntegrationCredentialValidation(t *testing.T) {
+	const either = `(?s)Conflicting Credentials.*not\s+both`
+	for _, tc := range integrationCredentialCases() {
+		credential, ref := tc.storedCredential("a")
+		secret := tc.inlineSecret(fmt.Sprintf("%q", tc.secret))
+		// An unknown secret: the mrn of a credential created in the same apply.
+		unknownSecret := tc.inlineSecret(tc.credentialAddress("a") + ".mrn")
+		const knownRef = `credential_mrn = "//captain.api.mondoo.app/spaces/provider-space/credentials/id0"`
+
+		steps := map[string]resource.TestStep{
+			"neither":                    {Config: tc.integration(tc.owned), ExpectError: regexp.MustCompile(`Missing Credential`)},
+			"both":                       {Config: tc.integration(knownRef, secret), ExpectError: regexp.MustCompile(either)},
+			"both, unknown reference":    {Config: credential + tc.integration(ref, secret), ExpectError: regexp.MustCompile(either)},
+			"both, unknown secret":       {Config: credential + tc.integration(knownRef, unknownSecret), ExpectError: regexp.MustCompile(either)},
+			"empty reference and secret": {Config: tc.integration(tc.owned, `credential_mrn = ""`, secret)},
+			"empty reference":            {Config: tc.integration(tc.owned, `credential_mrn = ""`), ExpectError: regexp.MustCompile(`Missing Credential`)},
+		}
+		for _, o := range tc.credential.owned {
+			if o.required {
+				steps["inline secret without "+o.name] = resource.TestStep{Config: tc.integration(secret), ExpectError: regexp.MustCompile("`" + o.name + "` is required")}
+			}
+		}
+		if tc.credential.inline[0].path.Equal(path.Root("credentials")) {
+			steps["both, unknown object"] = resource.TestStep{
+				Config:      fmt.Sprintf("resource \"terraform_data\" \"test\" {\ninput = { token = %q }\n}\n", tc.secret) + tc.integration(knownRef, "credentials = terraform_data.test.output"),
+				ExpectError: regexp.MustCompile(either),
+			}
+		}
+		if len(tc.credential.owned) > 0 {
+			known := resource.TestStep{Config: tc.integration(knownRef, tc.owned)}
+			unknown := resource.TestStep{Config: credential + tc.integration(ref, tc.owned)}
+			if !tc.credential.owned[0].tolerated {
+				known.ExpectError = regexp.MustCompile(`Conflicting Attribute`)
+				unknown.ExpectError = known.ExpectError
+			}
+			steps["owned attribute"], steps["owned attribute, unknown reference"] = known, unknown
+		}
+
+		for name, step := range steps {
+			// The plan has to fail, not the apply after it created the credential.
+			step.PlanOnly = step.ExpectError != nil
+			t.Run(tc.name+"/"+name, func(t *testing.T) {
+				t.Parallel()
+				_, plans, factories := newFakeIntegrationAPI(t)
+				resource.UnitTest(t, resource.TestCase{ProtoV6ProviderFactories: factories, Steps: []resource.TestStep{step}})
+				if strings.HasPrefix(name, "owned attribute") && step.ExpectError == nil {
+					assert.Contains(t, plans.take(), noEffectWarning)
+				}
+			})
+		}
+	}
+}
+
+// integrationCredentialInUse asks the API which stored credential the
+// integration uses.
+func integrationCredentialInUse(s *terraform.State, address string) (string, error) {
+	mrn, err := credentialMrn(address)(s)
+	if err != nil {
+		return "", err
+	}
+	client, err := mondooClient()
+	if err != nil {
+		return "", err
+	}
+	return credentialInUse(context.Background(), &ExtendedGqlClient{Client: client}, mrn)
+}
+
+// TestAccIntegrationSwitchToCredential moves every integration from its inline
+// secret to a credential that is created in the same apply, and back.
+func TestAccIntegrationSwitchToCredential(t *testing.T) {
+	cases := integrationCredentialCases()
+	provider := fmt.Sprintf("provider \"mondoo\" {\n  space = %q\n}\n", accSpace.ID())
+	inline, stored := provider, provider
+	created := map[string]string{} // integration to the credential that the API made from the inline secret
+
+	var createChecks, updateChecks []plancheck.PlanCheck
+	var sameBefore, sameAfter []statecheck.StateCheck
+	for _, tc := range cases {
+		inline += tc.withInlineSecret()
+		stored += tc.withStoredCredential("a")
+		createChecks = append(createChecks, plancheck.ExpectResourceAction(tc.address(), plancheck.ResourceActionCreate))
+		updateChecks = append(updateChecks, plancheck.ExpectResourceAction(tc.address(), plancheck.ResourceActionUpdate))
+		mrn := newCompareMrn(tc.address())
+		sameBefore, sameAfter = append(sameBefore, mrn.same()), append(sameAfter, mrn.same())
+	}
+	noFurtherChange := []plancheck.PlanCheck{plancheck.ExpectEmptyPlan()}
+	eachIntegration := func(check func(tc integrationCredentialCase, s *terraform.State, inUse string) error) resource.TestCheckFunc {
+		return func(s *terraform.State) error {
+			var errs []error
+			for _, tc := range cases {
+				inUse, err := integrationCredentialInUse(s, tc.address())
+				if err == nil {
+					err = check(tc, s, inUse)
+				}
+				if err != nil {
+					errs = append(errs, fmt.Errorf("%s: %w", tc.name, err))
+				}
+			}
+			return errors.Join(errs...)
+		}
+	}
+	usesStored := eachIntegration(func(tc integrationCredentialCase, s *terraform.State, inUse string) error {
+		want, err := credentialMrn(tc.credentialAddress("a"))(s)
+		if err != nil {
+			return err
+		}
+		if inUse != want || inUse == created[tc.name] {
+			return fmt.Errorf("uses credential %q, want %q; before the switch it used %q", inUse, want, created[tc.name])
+		}
+		return nil
+	})
+
+	resource.Test(t, resource.TestCase{
+		PreCheck:                 func() { testAccPreCheck(t) },
+		ProtoV6ProviderFactories: testAccProtoV6ProviderFactories,
+		Steps: []resource.TestStep{
+			{
+				Config:            inline,
+				ConfigPlanChecks:  resource.ConfigPlanChecks{PreApply: createChecks, PostApplyPostRefresh: noFurtherChange},
+				ConfigStateChecks: sameBefore,
+				Check: eachIntegration(func(tc integrationCredentialCase, _ *terraform.State, inUse string) error {
+					if inUse == "" {
+						return errors.New("the API did not store the inline secret as a credential")
+					}
+					created[tc.name] = inUse
+					return nil
+				}),
+			},
+			{
+				Config:            stored,
+				ConfigPlanChecks:  resource.ConfigPlanChecks{PreApply: updateChecks, PostApplyPostRefresh: noFurtherChange},
+				ConfigStateChecks: sameAfter,
+				Check:             usesStored,
+			},
+			{
+				Config:      inline,
+				ExpectError: regexp.MustCompile(`Can't Go Back to an Inline Secret`),
+			},
+			{
+				// The refused change left everything as it was.
+				Config:           stored,
+				ConfigPlanChecks: resource.ConfigPlanChecks{PreApply: noFurtherChange},
+				Check:            usesStored,
+			},
+		},
+	})
+}
+
+// TestAccIntegrationWithCredential creates every integration with a stored
+// credential.
+func TestAccIntegrationWithCredential(t *testing.T) {
+	config := fmt.Sprintf("provider \"mondoo\" {\n  space = %q\n}\n", accSpace.ID())
+	var checks []resource.TestCheckFunc
+	for _, tc := range integrationCredentialCases() {
+		credential, ref := tc.storedCredential("new")
+		config += credential + tc.integration(ref)
+		checks = append(checks, func(s *terraform.State) error {
+			want, err := credentialMrn(tc.credentialAddress("new"))(s)
+			if err != nil {
+				return err
+			}
+			if inUse, err := integrationCredentialInUse(s, tc.address()); err != nil || inUse != want {
+				return fmt.Errorf("%s uses credential %q, want %q: %w", tc.name, inUse, want, err)
+			}
+			return nil
+		})
+	}
+	resource.Test(t, resource.TestCase{
+		PreCheck:                 func() { testAccPreCheck(t) },
+		ProtoV6ProviderFactories: testAccProtoV6ProviderFactories,
+		Steps: []resource.TestStep{{
+			Config:           config,
+			ConfigPlanChecks: resource.ConfigPlanChecks{PostApplyPostRefresh: []plancheck.PlanCheck{plancheck.ExpectEmptyPlan()}},
+			Check:            resource.ComposeAggregateTestCheckFunc(checks...),
+		}},
+	})
+}

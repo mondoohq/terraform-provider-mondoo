@@ -4,11 +4,17 @@ page_title: "mondoo_integration_github Resource - terraform-provider-mondoo"
 subcategory: ""
 description: |-
   Continuously scan GitHub organizations and repositories for misconfigurations. Create it in a Mondoo organization (org_id), whose asset routing rules place the assets into spaces, or in a space (space_id).
+  We recommend a stored credential (credential_mrn) over an inline secret (credentials): several integrations can share it, and you can change it in one place.
+  Moving an existing integration from credentials to credential_mrn updates it in place if Mondoo already keeps the inline secret as a stored credential, which is the case for newer integrations. Otherwise it replaces the integration. The plan shows which. After an update in place, the credential that Mondoo made from the inline secret is still there, but unused. To go back from credential_mrn to credentials, you have to recreate the integration, for example with terraform taint.
 ---
 
 # mondoo_integration_github (Resource)
 
 Continuously scan GitHub organizations and repositories for misconfigurations. Create it in a Mondoo organization (`org_id`), whose asset routing rules place the assets into spaces, or in a space (`space_id`).
+
+We recommend a stored credential (`credential_mrn`) over an inline secret (`credentials`): several integrations can share it, and you can change it in one place.
+
+Moving an existing integration from `credentials` to `credential_mrn` updates it in place if Mondoo already keeps the inline secret as a stored credential, which is the case for newer integrations. Otherwise it replaces the integration. The plan shows which. After an update in place, the credential that Mondoo made from the inline secret is still there, but unused. To go back from `credential_mrn` to `credentials`, you have to recreate the integration, for example with `terraform taint`.
 
 ## Example Usage
 
@@ -23,10 +29,17 @@ provider "mondoo" {
   space = "hungry-poet-123456"
 }
 
+# Store the GitHub token in Mondoo
+resource "mondoo_credential_github_pat" "example" {
+  name  = "GitHub token"
+  token = var.github_token
+}
+
 # Set up the GitHub integration
 resource "mondoo_integration_github" "gh_integration" {
-  name  = "GitHub Integration"
-  owner = "lunalectric"
+  name           = "GitHub Integration"
+  owner          = "lunalectric"
+  credential_mrn = mondoo_credential_github_pat.example.mrn
 
   # define a repository if you want to restrict scanning to a single repository
   # repository  = "repo1"
@@ -50,10 +63,6 @@ resource "mondoo_integration_github" "gh_integration" {
   # A new token is applied in place. Changing force_replace instead creates a
   # new integration, where scans that are not set here are off.
   # force_replace = true
-
-  credentials = {
-    token = var.github_token
-  }
 }
 ```
 
@@ -62,12 +71,13 @@ resource "mondoo_integration_github" "gh_integration" {
 
 ### Required
 
-- `credentials` (Attributes) (see [below for nested schema](#nestedatt--credentials))
 - `name` (String) Name of the integration.
 - `owner` (String) GitHub owner.
 
 ### Optional
 
+- `credential_mrn` (String) MRN of the stored credential to authenticate with: the `mrn` of a `mondoo_credential_github_pat`. It has to belong to exactly the same organization or space as the integration: a credential of the organization doesn't work for an integration in one of its spaces. Set either this or `credentials`.
+- `credentials` (Attributes) Inline secret. Set either this or `credential_mrn`. (see [below for nested schema](#nestedatt--credentials))
 - `discovery` (Attributes) (see [below for nested schema](#nestedatt--discovery))
 - `enable_code_scan` (Boolean) Scan the repository source for code issues (SAST). If unset, a new integration, including one made by `force_replace`, has this scan turned off, and updates keep the integration's current setting.
 - `enable_secret_scan` (Boolean) Detect secrets in the repositories. If unset, a new integration, including one made by `force_replace`, has this scan turned off, and updates keep the integration's current setting.

@@ -50,6 +50,8 @@ type Field struct {
 	TerraformSubType    string
 	HclType             string
 	GoFmtVerb           string
+	// CredentialOwned marks a field that a stored credential has its own value for.
+	CredentialOwned bool
 }
 
 func (f Field) GoTestValue(name string, testcase int) string {
@@ -159,7 +161,7 @@ func (f Field) AttributeOptionalOrRequired(name string) string {
 	}
 
 	tag := parseTFGenTag(rawField.Tag.Get("tfgen"))
-	if tag.Required {
+	if tag.Required && !f.CredentialOwned {
 		return "Required: true"
 	}
 	return "Optional: true"
@@ -243,41 +245,123 @@ var (
 )
 
 var funcMap = template.FuncMap{
-	"toSnakeCase":      toSnakeCase,
-	"formatEnum":       formatEnum,
-	"shouldTrigger":    shouldTrigger,
-	"orgScoped":        orgScoped,
-	"orgTicketing":     orgTicketing,
-	"isSensitiveField": isSensitiveField,
-	"isWriteOnlyField": isWriteOnlyField,
-	"testFields":       testFields,
-	"credentialPaths":  credentialPaths,
+	"toSnakeCase":          toSnakeCase,
+	"formatEnum":           formatEnum,
+	"shouldTrigger":        shouldTrigger,
+	"orgScoped":            orgScoped,
+	"orgTicketing":         orgTicketing,
+	"isSensitiveField":     isSensitiveField,
+	"isWriteOnlyField":     isWriteOnlyField,
+	"testFields":           testFields,
+	"hasCredentialMrn":     hasCredentialMrn,
+	"inlineSecret":         inlineSecret,
+	"credentialExample":    credentialExample,
+	"credentialExampleMrn": credentialExampleMrn,
+	"exampleFields":        exampleFields,
 }
 
-// credentialPaths returns the attributes of which at least one must be set, or nil.
-// An integration that can reference a stored credential (credential_mrn) takes either
-// that reference or its inline secret, and the API rejects a configuration with
-// neither, so the plan refuses it first. The inline secret is every sensitive optional
-// string (token, service_account, ...). An integration without credential_mrn gets no
-// such rule: its required secret is enforced by the schema.
-//
-// The result is deterministic although fields is a map: credential_mrn always comes
-// first and the secrets after it are sorted, so the generated code does not churn.
-func credentialPaths(fields map[string]Field) []string {
-	if _, ok := fields["CredentialMrn"]; !ok {
-		return nil
-	}
-	out := []string{"credential_mrn"}
+// hasCredentialMrn reports whether the integration can reference a stored
+// credential. Its resource then needs an integration<Class>Credential in
+// internal/provider/integration_credential.go.
+func hasCredentialMrn(fields map[string]Field) bool {
+	_, ok := fields["CredentialMrn"]
+	return ok
+}
+
+// credentialOwnedFields are the fields that a stored credential has its own
+// value for. They are optional even if the API input requires them: the
+// provider sends an empty value next to a credential_mrn.
+var credentialOwnedFields = map[string][]string{
+	"AzureDevops": {"ServicePrincipalId", "TenantId"},
+	"Okta":        {"Organization"},
+}
+
+// inlineSecret returns the attribute with the inline secret. An
+// integrationCredential has only one.
+func inlineSecret(fields map[string]Field) string {
+	var secrets []string
 	for name, f := range fields {
-		if name == "CredentialMrn" || f.MondooType != StringPtrField.MondooType || !isSensitiveField(name) {
-			continue
+		if f.MondooType == StringPtrField.MondooType && isSensitiveField(name) {
+			secrets = append(secrets, toSnakeCase(name))
 		}
-		out = append(out, toSnakeCase(name))
 	}
-	if len(out) < 2 {
-		return nil
+	if len(secrets) != 1 {
+		panic(fmt.Sprintf("want one inline secret next to credential_mrn, got %v", secrets))
 	}
-	sort.Strings(out[1:])
+	return secrets[0]
+}
+
+// credentialExamples are the credentials that the examples reference.
+var credentialExamples = map[string]string{
+	"AzureDevops": `variable "client_secret" {
+  description = "Client secret of the Microsoft Entra ID app registration"
+  type        = string
+  sensitive   = true
+}
+
+# Store the client secret in Mondoo
+resource "mondoo_credential_entra_client_secret" "example" {
+  name          = "Azure DevOps client secret"
+  tenant_id     = "ffffffff-ffff-ffff-ffff-ffffffffffff"
+  client_id     = "ffffffff-ffff-ffff-ffff-ffffffffffff"
+  client_secret = var.client_secret
+}
+`,
+	"GoogleWorkspace": `variable "service_account" {
+  description = "Google Cloud service account key as JSON"
+  type        = string
+  sensitive   = true
+}
+
+# Store the service account key in Mondoo
+resource "mondoo_credential_gcp_service_account" "example" {
+  name             = "Google Workspace service account"
+  credentials_json = var.service_account
+}
+`,
+	"Okta": `variable "okta_api_token" {
+  description = "Okta API token"
+  type        = string
+  sensitive   = true
+}
+
+# Store the Okta API token in Mondoo
+resource "mondoo_credential_okta_api_token" "example" {
+  name      = "Okta API token"
+  domain    = "dev-123456.okta.com"
+  api_token = var.okta_api_token
+}
+`,
+}
+
+var credentialExampleName = regexp.MustCompile(`resource "(\w+)" "example"`)
+
+func credentialExample(className string) string {
+	return credentialExamples[className]
+}
+
+// credentialExampleMrn returns the reference to the credential of the example.
+func credentialExampleMrn(className string) string {
+	match := credentialExampleName.FindStringSubmatch(credentialExamples[className])
+	if match == nil {
+		panic(fmt.Sprintf("credentialExamples has no credential for %s", className))
+	}
+	return match[1] + ".example.mrn"
+}
+
+// exampleFields returns the fields that the example sets next to the stored
+// credential: neither the inline secret nor what the credential owns.
+func exampleFields(fields map[string]Field) map[string]Field {
+	if !hasCredentialMrn(fields) {
+		return fields
+	}
+	out := testFields(fields)
+	delete(out, "CredentialMrn")
+	for name, f := range out {
+		if f.CredentialOwned || toSnakeCase(name) == inlineSecret(fields) {
+			delete(out, name)
+		}
+	}
 	return out
 }
 
@@ -352,7 +436,7 @@ terraform import mondoo_integration_{{.TerraformResourceName}}.example "//captai
   required_providers {
     mondoo = {
       source  = "mondoohq/mondoo"
-      version = ">= 0.19"
+      version = "{{if hasCredentialMrn .Fields}}>= 0.60{{else}}>= 0.19{{end}}"
     }
   }
 }
@@ -456,6 +540,11 @@ func generateIntegrationResources() error {
 			default:
 				// when adding new types, we might need to update all the templates
 				panic(fmt.Sprintf("unimplemented mondoo api type: %v", t))
+			}
+			if slices.Contains(credentialOwnedFields[className], kk) {
+				field := resource.Fields[kk]
+				field.CredentialOwned = true
+				resource.Fields[kk] = field
 			}
 		}
 		// add the resource class name to the list of resources to use them in the gql_generated.go

@@ -1,18 +1,15 @@
 
-variable "credential_mrn" {
-  description = "The Okta CredentialMrn"
+variable "okta_api_token" {
+  description = "Okta API token"
   type        = string
-  default     = null
+  sensitive   = true
 }
-variable "organization" {
-  description = "The Okta Organization"
-  type        = string
-  default     = null
-}
-variable "token" {
-  description = "The Okta Token"
-  type        = string
-  default     = null
+
+# Store the Okta API token in Mondoo
+resource "mondoo_credential_okta_api_token" "example" {
+  name      = "Okta API token"
+  domain    = "dev-123456.okta.com"
+  api_token = var.okta_api_token
 }
 
 provider "mondoo" {
@@ -22,7 +19,5 @@ provider "mondoo" {
 # Set up the Okta integration
 resource "mondoo_integration_okta" "example" {
   name           = "Okta Integration"
-  credential_mrn = var.credential_mrn
-  organization   = var.organization
-  token          = var.token
+  credential_mrn = mondoo_credential_okta_api_token.example.mrn
 }
