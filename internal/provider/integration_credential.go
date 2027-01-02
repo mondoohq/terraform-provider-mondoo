@@ -383,7 +383,7 @@ func (c integrationCredential) modifyPlan(ctx context.Context, client *ExtendedG
 		if inUse == "" {
 			if refusal := c.refusal(ctx, client, req, ref); refusal != "" {
 				resp.Diagnostics.AddAttributeError(path.Root("credential_mrn"), "Can't Replace the Integration", refusal+
-					" The integration stores its secret directly, so Terraform would have to delete it before it creates a new one with this credential.")
+					" The integration doesn't use a stored credential yet, so Terraform would have to delete it before it creates a new one with this credential.")
 				return
 			}
 			resp.RequiresReplace = append(resp.RequiresReplace, path.Root("credential_mrn"))
