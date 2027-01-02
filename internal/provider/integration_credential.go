@@ -109,7 +109,38 @@ var (
 		inline:    inlineObject(path.Root("credentials"), "token"),
 		owned:     []credentialOwnedAttribute{{name: "base_url"}},
 	}
+	exportBigQueryCredential = integrationCredential{
+		resources: []string{"gcp_service_account"},
+		inline:    append(inlineSecret(path.Root("service_account_key")), inlineWif),
+	}
+	exportGcsBucketCredential = integrationCredential{
+		resources: []string{"gcp_service_account"},
+		inline:    append(inlineSecret(path.Root("credentials").AtName("private_key")), inlineWif),
+	}
+	exportGoogleSccCredential = integrationCredential{
+		resources: []string{"gcp_service_account"},
+		inline:    append(inlineSecret(path.Root("credentials").AtName("private_key")), inlineWif),
+	}
+	integrationAuditLogExportCredential = integrationCredential{
+		resources: []string{"gcp_service_account"},
+		inline:    append(inlineSecret(path.Root("service_account_json")), inlineCredential{path: path.Root("wif_audience")}),
+	}
+	exportS3Credential = integrationCredential{
+		resources: []string{"aws"},
+		inline: []inlineCredential{{path: path.Root("credentials"), secrets: []path.Path{
+			path.Root("credentials").AtName("key").AtName("secret_key"),
+			path.Root("credentials").AtName("key").AtName("access_key"),
+		}}},
+	}
+	exportAwsSecurityHubCredential = integrationCredential{
+		resources: []string{"aws"},
+		inline:    inlineObject(path.Root("credentials"), "secret_key", "access_key"),
+	}
 )
+
+// inlineWif is the workload identity federation option of the exports to Google
+// Cloud.
+var inlineWif = inlineCredential{path: path.Root("credentials").AtName("wif")}
 
 var _ resource.ConfigValidator = integrationCredential{}
 
@@ -121,6 +152,18 @@ func (c integrationCredential) inlineNames() string {
 		root, _, _ := strings.Cut(option.path.String(), ".")
 		if name := "`" + root + "`"; !slices.Contains(names, name) {
 			names = append(names, name)
+		}
+	}
+	return strings.Join(names, " or ")
+}
+
+// optionNames lists the inline options with or without a secret, for a
+// sentence.
+func (c integrationCredential) optionNames(withSecret bool) string {
+	var names []string
+	for _, option := range c.inline {
+		if len(option.secrets) > 0 == withSecret {
+			names = append(names, "`"+option.path.String()+"`")
 		}
 	}
 	return strings.Join(names, " or ")
@@ -156,12 +199,17 @@ func (c integrationCredential) attribute() schema.StringAttribute {
 
 // description is what the integration adds to its own description.
 func (c integrationCredential) description() string {
+	var withoutSecret string
+	if names := c.optionNames(false); names != "" {
+		withoutSecret = fmt.Sprintf("Moving from %s to `credential_mrn` always replaces the integration. ", names)
+	}
 	return fmt.Sprintf("\n\nWe recommend a stored credential (`credential_mrn`) over an inline secret (%[1]s): "+
 		"several integrations can share it, and you can change it in one place.\n\n"+
 		"Moving an existing integration from %[1]s to `credential_mrn` updates it in place if Mondoo already keeps the inline secret "+
 		"as a stored credential, which is the case for newer integrations. Otherwise it replaces the integration. The plan shows which. "+
 		"After an update in place, the credential that Mondoo made from the inline secret is still there, but unused. "+
-		"To go back from `credential_mrn` to %[1]s, you have to recreate the integration, for example with `terraform taint`.", c.inlineNames())
+		"%[2]sTo go back from `credential_mrn` to %[3]s, you have to recreate the integration, for example with `terraform taint`.",
+		c.optionNames(true), withoutSecret, c.inlineNames())
 }
 
 func (c integrationCredential) Description(ctx context.Context) string {
@@ -237,6 +285,11 @@ func (c integrationCredential) validate(ctx context.Context, config attributeGet
 		diags.AddAttributeError(path.Root("credential_mrn"), "Conflicting Credentials", fmt.Sprintf("Set either `%s` or `%s`, not both.", known[0], known[1]))
 	}
 
+	if counts(ref) && scopeAttribute(ctx, config, "scope_mrn").ValueString() == platformMrn {
+		diags.AddAttributeError(path.Root("credential_mrn"), "No Stored Credentials at Platform Scope",
+			fmt.Sprintf("A stored credential belongs to an organization or a space, so an integration of the platform can't use one. Set %s instead.", c.inlineNames()))
+	}
+
 	if !planning && ref.IsUnknown() {
 		return diags
 	}
@@ -310,9 +363,13 @@ func (c integrationCredential) modifyPlan(ctx context.Context, client *ExtendedG
 
 	switch {
 	case credentialIsSet(oldRef) && !credentialIsSet(ref):
-		resp.Diagnostics.AddAttributeError(path.Root("credential_mrn"), "Can't Go Back to an Inline Secret",
-			c.withReplaceNote(fmt.Sprintf("The integration uses the stored credential %s. Without `credential_mrn`, Mondoo would write %s into that credential. "+
-				"Set `credential_mrn` again, or recreate the integration: run `terraform taint` for it, and then apply.", oldRef.ValueString(), c.inlineNames())))
+		effect := "keep using it"
+		if secret != nil {
+			effect = fmt.Sprintf("write `%s` into it", secret)
+		}
+		resp.Diagnostics.AddAttributeError(path.Root("credential_mrn"), "Can't Go Back to an Inline Credential",
+			c.withReplaceNote(fmt.Sprintf("The integration uses the stored credential %s. Without `credential_mrn`, Mondoo would %s. "+
+				"Set `credential_mrn` again, or recreate the integration: run `terraform taint` for it, and then apply.", oldRef.ValueString(), effect)))
 
 	case !credentialIsSet(oldRef) && credentialIsSet(ref):
 		inUse, err := credentialInUse(ctx, client, mrn.ValueString())
@@ -320,18 +377,18 @@ func (c integrationCredential) modifyPlan(ctx context.Context, client *ExtendedG
 			// Never replace a working integration on a guess.
 			resp.Diagnostics.AddAttributeWarning(path.Root("credential_mrn"), "Unable to Check the Integration",
 				fmt.Sprintf("Terraform plans to update the integration in place, but can't tell whether Mondoo allows that. "+
-					"If the apply fails because the integration stores its secret directly, recreate it: run `terraform taint` for it, and then apply. Got error: %s", err))
+					"If the apply fails because the integration doesn't use a stored credential yet, recreate it: run `terraform taint` for it, and then apply. Got error: %s", err))
 			return
 		}
 		if inUse == "" {
 			if refusal := c.refusal(ctx, client, req, ref); refusal != "" {
 				resp.Diagnostics.AddAttributeError(path.Root("credential_mrn"), "Can't Replace the Integration", refusal+
-					" The integration stores its secret directly, so Terraform would have to delete it before it creates a new one with this credential.")
+					" The integration doesn't use a stored credential yet, so Terraform would have to delete it before it creates a new one with this credential.")
 				return
 			}
 			resp.RequiresReplace = append(resp.RequiresReplace, path.Root("credential_mrn"))
 			resp.Diagnostics.AddAttributeWarning(path.Root("credential_mrn"), "Integration Will Be Replaced",
-				c.withReplaceNote("The integration stores its secret directly, and Mondoo can't switch such an integration to a stored credential. "+
+				c.withReplaceNote("The integration doesn't use a stored credential yet, and Mondoo can't switch it to one. "+
 					"Terraform deletes it and creates a new one."))
 		}
 
@@ -377,19 +434,31 @@ func (c integrationCredential) refusal(ctx context.Context, client *ExtendedGqlC
 // plannedScope returns the MRN of the organization or space that the integration
 // is planned in, or an empty string if that isn't known yet.
 func plannedScope(ctx context.Context, client *ExtendedGqlClient, req resource.ModifyPlanRequest) string {
-	var orgID, spaceID, configuredSpaceID types.String
-	diags := req.Plan.GetAttribute(ctx, path.Root("org_id"), &orgID)
-	diags.Append(req.Plan.GetAttribute(ctx, path.Root("space_id"), &spaceID)...)
-	diags.Append(req.Config.GetAttribute(ctx, path.Root("space_id"), &configuredSpaceID)...)
-	// Without a configured space, an unknown space_id is the provider space.
-	if diags.HasError() || orgID.IsUnknown() || configuredSpaceID.IsUnknown() {
-		return ""
+	// What is unknown only in the plan isn't configured, and becomes the provider
+	// space.
+	for _, name := range []string{"scope_mrn", "org_id", "space_id"} {
+		if scopeAttribute(ctx, req.Config, name).IsUnknown() {
+			return ""
+		}
 	}
-	scope, _, err := integrationScopeMrn(client, orgID, spaceID)
+	if mrn := scopeAttribute(ctx, req.Plan, "scope_mrn").ValueString(); mrn != "" {
+		return mrn
+	}
+	scope, _, err := integrationScopeMrn(client, scopeAttribute(ctx, req.Plan, "org_id"), scopeAttribute(ctx, req.Plan, "space_id"))
 	if err != nil {
 		return ""
 	}
 	return scope
+}
+
+// scopeAttribute returns an attribute that sets the scope of an integration.
+// No integration has all of them: one that it doesn't have is null.
+func scopeAttribute(ctx context.Context, from attributeGetter, name string) types.String {
+	var value types.String
+	if diags := from.GetAttribute(ctx, path.Root(name), &value); diags.HasError() {
+		return types.StringNull()
+	}
+	return value
 }
 
 func (c integrationCredential) withReplaceNote(detail string) string {

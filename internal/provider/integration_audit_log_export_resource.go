@@ -25,6 +25,7 @@ import (
 var _ resource.Resource = (*integrationAuditLogExportResource)(nil)
 var _ resource.ResourceWithImportState = (*integrationAuditLogExportResource)(nil)
 var _ resource.ResourceWithConfigValidators = (*integrationAuditLogExportResource)(nil)
+var _ resource.ResourceWithModifyPlan = (*integrationAuditLogExportResource)(nil)
 
 func NewIntegrationAuditLogExportResource() resource.Resource {
 	return &integrationAuditLogExportResource{}
@@ -48,6 +49,7 @@ type integrationAuditLogExportResourceModel struct {
 	IncludeHistorical types.Bool   `tfsdk:"include_historical"`
 
 	// credentials
+	CredentialMrn      types.String `tfsdk:"credential_mrn"`
 	ServiceAccountJSON types.String `tfsdk:"service_account_json"`
 	WifAudience        types.String `tfsdk:"wif_audience"`
 	WifSAEmail         types.String `tfsdk:"wif_service_account_email"`
@@ -55,7 +57,8 @@ type integrationAuditLogExportResourceModel struct {
 
 func (m integrationAuditLogExportResourceModel) GetConfigurationOptions() mondoov1.ClientIntegrationConfigurationInput {
 	opts := &mondoov1.AuditLogExportConfigurationOptionsInput{
-		Bucket: mondoov1.String(m.Bucket.ValueString()),
+		Bucket:        mondoov1.String(m.Bucket.ValueString()),
+		CredentialMrn: OptionalString(m.CredentialMrn),
 	}
 
 	if !m.IncludeHistorical.IsNull() && !m.IncludeHistorical.IsUnknown() {
@@ -96,7 +99,7 @@ func (r *integrationAuditLogExportResource) Metadata(ctx context.Context, req re
 
 func (r *integrationAuditLogExportResource) Schema(ctx context.Context, req resource.SchemaRequest, resp *resource.SchemaResponse) {
 	resp.Schema = schema.Schema{
-		MarkdownDescription: "Export Mondoo audit logs to a GCS bucket in OCSF format for ingestion by third-party SIEM systems.",
+		MarkdownDescription: "Export Mondoo audit logs to a GCS bucket in OCSF format for ingestion by third-party SIEM systems." + integrationAuditLogExportCredential.description(),
 		Attributes: map[string]schema.Attribute{
 			"org_id": schema.StringAttribute{
 				MarkdownDescription: "Mondoo organization identifier. Use this for org-scoped integrations. Conflicts with `scope_mrn`.",
@@ -109,7 +112,7 @@ func (r *integrationAuditLogExportResource) Schema(ctx context.Context, req reso
 				},
 			},
 			"scope_mrn": schema.StringAttribute{
-				MarkdownDescription: "Scope MRN for the integration. Use `//platform.api.mondoo.app` for platform-level exports. Conflicts with `org_id`.",
+				MarkdownDescription: "Scope MRN for the integration. Use `//platform.api.mondoo.app` for platform-level exports, which can't use `credential_mrn`. Conflicts with `org_id`.",
 				Optional:            true,
 				PlanModifiers: []planmodifier.String{
 					stringplanmodifier.RequiresReplace(),
@@ -142,8 +145,9 @@ func (r *integrationAuditLogExportResource) Schema(ctx context.Context, req reso
 				Computed:            true,
 				Default:             booldefault.StaticBool(false),
 			},
+			"credential_mrn": integrationAuditLogExportCredential.attribute(),
 			"service_account_json": schema.StringAttribute{
-				MarkdownDescription: "GCS service account JSON credentials. Either this or WIF credentials must be provided.",
+				MarkdownDescription: "GCS service account JSON credentials. Mutually exclusive with `credential_mrn` and the WIF credentials.",
 				Optional:            true,
 				Sensitive:           true,
 			},
@@ -163,15 +167,16 @@ func (r *integrationAuditLogExportResource) Schema(ctx context.Context, req reso
 
 func (r *integrationAuditLogExportResource) ConfigValidators(_ context.Context) []resource.ConfigValidator {
 	return []resource.ConfigValidator{
-		resourcevalidator.AtLeastOneOf(
-			path.MatchRoot("service_account_json"),
-			path.MatchRoot("wif_audience"),
-		),
+		integrationAuditLogExportCredential,
 		resourcevalidator.RequiredTogether(
 			path.MatchRoot("wif_audience"),
 			path.MatchRoot("wif_service_account_email"),
 		),
 	}
+}
+
+func (r *integrationAuditLogExportResource) ModifyPlan(ctx context.Context, req resource.ModifyPlanRequest, resp *resource.ModifyPlanResponse) {
+	integrationAuditLogExportCredential.modifyPlan(ctx, r.client, req, resp)
 }
 
 func (r *integrationAuditLogExportResource) Configure(ctx context.Context, req resource.ConfigureRequest, resp *resource.ConfigureResponse) {

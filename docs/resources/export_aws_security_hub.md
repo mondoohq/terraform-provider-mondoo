@@ -4,11 +4,17 @@ page_title: "mondoo_export_aws_security_hub Resource - terraform-provider-mondoo
 subcategory: ""
 description: |-
   Export vulnerability findings to AWS Security Hub. At organization scope the export sends the findings of every space in the organization to one Security Hub, once a day. At space scope it sends that space's findings when you run it.
+  We recommend a stored credential (credential_mrn) over an inline secret (credentials): several integrations can share it, and you can change it in one place.
+  Moving an existing integration from credentials to credential_mrn updates it in place if Mondoo already keeps the inline secret as a stored credential, which is the case for newer integrations. Otherwise it replaces the integration. The plan shows which. After an update in place, the credential that Mondoo made from the inline secret is still there, but unused. To go back from credential_mrn to credentials, you have to recreate the integration, for example with terraform taint.
 ---
 
 # mondoo_export_aws_security_hub (Resource)
 
 Export vulnerability findings to AWS Security Hub. At organization scope the export sends the findings of every space in the organization to one Security Hub, once a day. At space scope it sends that space's findings when you run it.
+
+We recommend a stored credential (`credential_mrn`) over an inline secret (`credentials`): several integrations can share it, and you can change it in one place.
+
+Moving an existing integration from `credentials` to `credential_mrn` updates it in place if Mondoo already keeps the inline secret as a stored credential, which is the case for newer integrations. Otherwise it replaces the integration. The plan shows which. After an update in place, the credential that Mondoo made from the inline secret is still there, but unused. To go back from `credential_mrn` to `credentials`, you have to recreate the integration, for example with `terraform taint`.
 
 ## Example Usage
 
@@ -18,19 +24,26 @@ variable "mondoo_org_id" {
   type        = string
 }
 
-variable "aws_access_key" {
+variable "access_key_id" {
   description = "AWS access key ID allowed to call securityhub:BatchImportFindings"
   type        = string
-  sensitive   = true
 }
 
-variable "aws_secret_key" {
+variable "secret_access_key" {
   description = "AWS secret access key"
   type        = string
   sensitive   = true
 }
 
 provider "mondoo" {}
+
+# Store the AWS access key in the organization, where the export is
+resource "mondoo_credential_aws" "example" {
+  org_id            = var.mondoo_org_id
+  name              = "AWS access key"
+  access_key_id     = var.access_key_id
+  secret_access_key = var.secret_access_key
+}
 
 # Export the findings of every space in the organization to one Security Hub,
 # once a day.
@@ -40,11 +53,7 @@ resource "mondoo_export_aws_security_hub" "org" {
   region         = "us-east-1"
   aws_account_id = "123456789012"
   product_arn    = "arn:aws:securityhub:us-east-1:123456789012:product/123456789012/default"
-
-  credentials = {
-    access_key = var.aws_access_key
-    secret_key = var.aws_secret_key
-  }
+  credential_mrn = mondoo_credential_aws.example.mrn
 }
 ```
 
@@ -54,13 +63,14 @@ resource "mondoo_export_aws_security_hub" "org" {
 ### Required
 
 - `aws_account_id` (String) AWS account ID the findings are imported into.
-- `credentials` (Attributes) AWS access key pair that is allowed to call `securityhub:BatchImportFindings`. (see [below for nested schema](#nestedatt--credentials))
 - `name` (String) Name of the export integration.
 - `product_arn` (String) ARN of the Mondoo product subscription in Security Hub for that account and region.
 - `region` (String) AWS region whose Security Hub receives the findings.
 
 ### Optional
 
+- `credential_mrn` (String) MRN of the stored credential to authenticate with: the `mrn` of a `mondoo_credential_aws`. It has to belong to exactly the same organization or space as the integration: a credential of the organization doesn't work for an integration in one of its spaces. Set either this or `credentials`.
+- `credentials` (Attributes) Inline AWS access key pair that is allowed to call `securityhub:BatchImportFindings`. Set either this or `credential_mrn`. (see [below for nested schema](#nestedatt--credentials))
 - `scope_mrn` (String) The MRN of the organization or space the export belongs to. Defaults to the provider space.
 
 ### Read-Only

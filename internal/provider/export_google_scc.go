@@ -7,8 +7,6 @@ import (
 	"context"
 	"fmt"
 
-	"github.com/hashicorp/terraform-plugin-framework-validators/resourcevalidator"
-	"github.com/hashicorp/terraform-plugin-framework/path"
 	"github.com/hashicorp/terraform-plugin-framework/resource"
 	"github.com/hashicorp/terraform-plugin-framework/resource/schema"
 	"github.com/hashicorp/terraform-plugin-framework/resource/schema/planmodifier"
@@ -20,6 +18,7 @@ import (
 
 var _ resource.Resource = &ExportGoogleSccResource{}
 var _ resource.ResourceWithConfigValidators = &ExportGoogleSccResource{}
+var _ resource.ResourceWithModifyPlan = &ExportGoogleSccResource{}
 var _ resource.ResourceWithImportState = &ExportGoogleSccResource{}
 
 func NewExportGoogleSccResource() resource.Resource {
@@ -38,7 +37,8 @@ type ExportGoogleSccResourceModel struct {
 	SourceName types.String `tfsdk:"source_name"`
 	WifSubject types.String `tfsdk:"wif_subject"`
 
-	Credential exportGoogleSccCredentialModel `tfsdk:"credentials"`
+	CredentialMrn types.String                    `tfsdk:"credential_mrn"`
+	Credential    *exportGoogleSccCredentialModel `tfsdk:"credentials"`
 }
 
 type exportGoogleSccCredentialModel struct {
@@ -48,17 +48,15 @@ type exportGoogleSccCredentialModel struct {
 
 func (m ExportGoogleSccResourceModel) GetConfigurationOptions() *mondoov1.GoogleSccExportConfigurationOptionsInput {
 	opts := &mondoov1.GoogleSccExportConfigurationOptionsInput{
-		SourceName: mondoov1.String(m.SourceName.ValueString()),
+		SourceName:    mondoov1.String(m.SourceName.ValueString()),
+		CredentialMrn: OptionalString(m.CredentialMrn),
 	}
 
-	if !m.Credential.PrivateKey.IsNull() && !m.Credential.PrivateKey.IsUnknown() {
-		opts.ServiceAccount = mondoov1.NewStringPtr(mondoov1.String(m.Credential.PrivateKey.ValueString()))
-	}
-
-	if m.Credential.Wif != nil {
-		opts.WifAudience = mondoov1.NewStringPtr(mondoov1.String(m.Credential.Wif.Audience.ValueString()))
-		if !m.Credential.Wif.ServiceAccountEmail.IsNull() && !m.Credential.Wif.ServiceAccountEmail.IsUnknown() {
-			opts.WifServiceAccountEmail = mondoov1.NewStringPtr(mondoov1.String(m.Credential.Wif.ServiceAccountEmail.ValueString()))
+	if m.Credential != nil {
+		opts.ServiceAccount = OptionalString(m.Credential.PrivateKey)
+		if wif := m.Credential.Wif; wif != nil {
+			opts.WifAudience = mondoov1.NewStringPtr(mondoov1.String(wif.Audience.ValueString()))
+			opts.WifServiceAccountEmail = OptionalString(wif.ServiceAccountEmail)
 		}
 	}
 
@@ -71,7 +69,7 @@ func (r *ExportGoogleSccResource) Metadata(ctx context.Context, req resource.Met
 
 func (r *ExportGoogleSccResource) Schema(ctx context.Context, req resource.SchemaRequest, resp *resource.SchemaResponse) {
 	resp.Schema = schema.Schema{
-		MarkdownDescription: "Export vulnerability findings to Google Security Command Center (SCC). At organization scope the export sends the findings of every space in the organization to one SCC source, once a day. At space scope it sends that space's findings when you run it.",
+		MarkdownDescription: "Export vulnerability findings to Google Security Command Center (SCC). At organization scope the export sends the findings of every space in the organization to one SCC source, once a day. At space scope it sends that space's findings when you run it." + exportGoogleSccCredential.description(),
 		Attributes: map[string]schema.Attribute{
 			"scope_mrn": schema.StringAttribute{
 				MarkdownDescription: "The MRN of the organization or space the export belongs to. Defaults to the provider space.",
@@ -104,17 +102,18 @@ func (r *ExportGoogleSccResource) Schema(ctx context.Context, req resource.Schem
 					stringplanmodifier.UseStateForUnknown(),
 				},
 			},
+			"credential_mrn": exportGoogleSccCredential.attribute(),
 			"credentials": schema.SingleNestedAttribute{
-				MarkdownDescription: "Credentials for SCC. Provide either a service account `private_key` or a `wif` block for workload identity federation.",
-				Required:            true,
+				MarkdownDescription: "Inline credentials for SCC. Provide either a service account `private_key` or a `wif` block for workload identity federation. Set either this or `credential_mrn`.",
+				Optional:            true,
 				Attributes: map[string]schema.Attribute{
 					"private_key": schema.StringAttribute{
-						MarkdownDescription: "Private key of the service account, in JSON format. Mutually exclusive with `wif`.",
+						MarkdownDescription: "Private key of the service account, in JSON format. Mutually exclusive with `credential_mrn` and `wif`.",
 						Optional:            true,
 						Sensitive:           true,
 					},
 					"wif": schema.SingleNestedAttribute{
-						MarkdownDescription: "Workload identity federation configuration. Mutually exclusive with `private_key`.",
+						MarkdownDescription: "Workload identity federation configuration. Mutually exclusive with `credential_mrn` and `private_key`.",
 						Optional:            true,
 						Attributes: map[string]schema.Attribute{
 							"audience": schema.StringAttribute{
@@ -133,13 +132,12 @@ func (r *ExportGoogleSccResource) Schema(ctx context.Context, req resource.Schem
 	}
 }
 
-func (r *ExportGoogleSccResource) ConfigValidators(ctx context.Context) []resource.ConfigValidator {
-	return []resource.ConfigValidator{
-		resourcevalidator.ExactlyOneOf(
-			path.MatchRoot("credentials").AtName("private_key"),
-			path.MatchRoot("credentials").AtName("wif"),
-		),
-	}
+func (r *ExportGoogleSccResource) ConfigValidators(_ context.Context) []resource.ConfigValidator {
+	return []resource.ConfigValidator{exportGoogleSccCredential}
+}
+
+func (r *ExportGoogleSccResource) ModifyPlan(ctx context.Context, req resource.ModifyPlanRequest, resp *resource.ModifyPlanResponse) {
+	exportGoogleSccCredential.modifyPlan(ctx, r.client, req, resp)
 }
 
 func (r *ExportGoogleSccResource) Configure(ctx context.Context, req resource.ConfigureRequest, resp *resource.ConfigureResponse) {
@@ -189,7 +187,7 @@ func (r *ExportGoogleSccResource) Create(ctx context.Context, req resource.Creat
 
 	// A WIF export cannot deliver until the pool trusts wif_subject, which is
 	// only known now, so the first run is left to the daily job or to the user.
-	if data.Credential.Wif == nil {
+	if data.Credential == nil || data.Credential.Wif == nil {
 		_, err = r.client.TriggerAction(ctx, string(integration.Mrn), mondoov1.ActionTypeRunExport)
 		if err != nil {
 			resp.Diagnostics.AddWarning("Client Error",
@@ -225,7 +223,7 @@ func (r *ExportGoogleSccResource) Read(ctx context.Context, req resource.ReadReq
 	data.Name = types.StringValue(integration.Name)
 	data.SourceName = types.StringValue(opts.SourceName)
 	data.WifSubject = stringOrNull(opts.WifSubject)
-	if data.Credential.Wif != nil {
+	if data.Credential != nil && data.Credential.Wif != nil {
 		data.Credential.Wif.Audience = types.StringValue(opts.WifAudience)
 		data.Credential.Wif.ServiceAccountEmail = stringOrNull(opts.WifServiceAccountEmail)
 	}
@@ -282,14 +280,13 @@ func (r *ExportGoogleSccResource) ImportState(ctx context.Context, req resource.
 		ScopeMrn:   types.StringValue(integration.ScopeMRN()),
 		SourceName: types.StringValue(opts.SourceName),
 		WifSubject: stringOrNull(opts.WifSubject),
-		Credential: exportGoogleSccCredentialModel{
-			PrivateKey: types.StringPointerValue(nil),
-		},
 	}
 	if opts.WifAudience != "" {
-		model.Credential.Wif = &gcpWifCredentialModel{
-			Audience:            types.StringValue(opts.WifAudience),
-			ServiceAccountEmail: stringOrNull(opts.WifServiceAccountEmail),
+		model.Credential = &exportGoogleSccCredentialModel{
+			Wif: &gcpWifCredentialModel{
+				Audience:            types.StringValue(opts.WifAudience),
+				ServiceAccountEmail: stringOrNull(opts.WifServiceAccountEmail),
+			},
 		}
 	}
 
