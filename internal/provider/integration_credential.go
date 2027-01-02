@@ -77,7 +77,7 @@ var (
 	integrationOktaCredential = integrationCredential{
 		resources: []string{"okta_api_token"},
 		inline:    inlineSecret(path.Root("token")),
-		owned:     []credentialOwnedAttribute{{name: "organization", tolerated: true}},
+		owned:     []credentialOwnedAttribute{{name: "organization", required: true, tolerated: true}},
 	}
 	integrationGoogleWorkspaceCredential = integrationCredential{
 		resources: []string{"gcp_service_account"},
