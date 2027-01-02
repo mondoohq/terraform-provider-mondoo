@@ -11,6 +11,7 @@ import (
 	"net/http"
 	"regexp"
 	"strings"
+	"sync"
 
 	"github.com/hashicorp/terraform-plugin-framework/resource"
 	"github.com/hashicorp/terraform-plugin-framework/types"
@@ -47,6 +48,11 @@ type ExtendedGqlClient struct {
 	// carry the same credentials and endpoint as the embedded client.
 	httpClient *http.Client
 	endpoint   string
+
+	// createdCredentials has the MRNs of the credentials that this client created.
+	// Terraform configures a new client to apply a plan, so a resource that is
+	// planned with one of them is planned again, in the middle of the apply.
+	createdCredentials sync.Map
 }
 
 // Space returns the space configured into the extended GraphQL client.

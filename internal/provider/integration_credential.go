@@ -38,6 +38,12 @@ type integrationCredential struct {
 	inline []inlineCredential
 	// owned are the attributes that a stored credential has its own value for.
 	owned []credentialOwnedAttribute
+	// sameKind is set if the API can't switch the integration to a credential of
+	// another kind.
+	sameKind bool
+	// alwaysInPlace is set if the API can also switch an integration that keeps
+	// its secret itself.
+	alwaysInPlace bool
 	// replaceNote says what else is lost when the integration is replaced.
 	replaceNote string
 }
@@ -48,6 +54,9 @@ type inlineCredential struct {
 	// secrets are the values that a stored credential can replace. An option
 	// that needs no secret, such as workload identity federation, has none.
 	secrets []path.Path
+	// kept is set if the integration keeps the secret itself, because the API
+	// doesn't store this one as a credential.
+	kept bool
 }
 
 // inlineSecret is an attribute that is itself the secret.
@@ -136,37 +145,112 @@ var (
 		resources: []string{"aws"},
 		inline:    inlineObject(path.Root("credentials"), "secret_key", "access_key"),
 	}
+	integrationAwsCredential = integrationCredential{
+		resources: []string{"aws"},
+		inline: append(inlineObject(path.Root("credentials").AtName("key"), "secret_key", "access_key"),
+			inlineCredential{path: path.Root("credentials").AtName("role")}, inlineWif),
+	}
+	integrationGcpCredential = integrationCredential{
+		resources: []string{"gcp_service_account"},
+		inline:    append(inlineSecret(path.Root("credentials").AtName("private_key")), inlineWif),
+	}
+	integrationAzureCredential = integrationCredential{
+		resources: []string{"entra_certificate", "entra_client_secret"},
+		inline:    append(inlineObject(path.Root("credentials"), "pem_file"), inlineCredential{path: path.Root("use_wif")}),
+		owned:     entraApp,
+		sameKind:  true,
+	}
+	integrationMs365Credential = integrationCredential{
+		resources: []string{"entra_certificate", "entra_client_secret"},
+		inline:    inlineObject(path.Root("credentials"), "pem_file"),
+		owned:     entraApp,
+		sameKind:  true,
+	}
+	integrationMsIntuneCredential = integrationCredential{
+		resources: []string{"entra_client_secret", "entra_certificate"},
+		inline:    inlineObject(path.Root("credentials"), "client_secret"),
+		owned:     entraApp,
+		sameKind:  true,
+	}
+	integrationMsDefenderCredential = integrationCredential{
+		resources: []string{"entra_certificate", "entra_client_secret"},
+		inline: []inlineCredential{{
+			path:    path.Root("credentials"),
+			secrets: []path.Path{path.Root("credentials").AtName("pem_file")},
+			kept:    true,
+		}},
+		owned:    entraApp,
+		sameKind: true,
+	}
+	integrationSentinelOneCredential = integrationCredential{
+		resources: []string{"sentinelone"},
+		inline:    inlineObject(path.Root("credentials"), "client_secret", "certificate"),
+		owned:     []credentialOwnedAttribute{{name: "host", required: true}},
+	}
+	integrationCrowdstrikeCredential = integrationCredential{
+		resources:     []string{"crowdstrike"},
+		inline:        inlineSecret(path.Root("client_secret")),
+		owned:         []credentialOwnedAttribute{{name: "client_id", required: true}, {name: "cloud"}},
+		alwaysInPlace: true,
+	}
+	integrationOciTenantCredential = integrationCredential{
+		resources: []string{"oci_api_key"},
+		inline:    inlineObject(path.Root("credentials"), "private_key"),
+		owned: []credentialOwnedAttribute{
+			{name: "tenancy", required: true}, {name: "user", required: true}, {name: "region", required: true},
+		},
+	}
+	integrationJiraCredential = integrationCredential{
+		resources:   []string{"jira", "jira_data_center_basic", "jira_data_center_pat"},
+		inline:      inlineObject(path.Root("credentials"), "token"),
+		owned:       []credentialOwnedAttribute{{name: "host", required: true}, {name: "email", required: true}},
+		replaceNote: "Open cases lose the link to their Jira issues.",
+	}
 )
 
-// inlineWif is the workload identity federation option of the exports to Google
-// Cloud.
+// inlineWif is workload identity federation, where it is one of several options
+// in the credentials object.
 var inlineWif = inlineCredential{path: path.Root("credentials").AtName("wif")}
+
+// entraApp are the attributes of a Microsoft Entra ID app registration.
+var entraApp = []credentialOwnedAttribute{{name: "tenant_id", required: true}, {name: "client_id", required: true}}
 
 var _ resource.ConfigValidator = integrationCredential{}
 
 // inlineNames lists the attributes to set for an inline credential, for a
 // sentence.
 func (c integrationCredential) inlineNames() string {
-	var names []string
+	return c.namesAfter(nil, "or")
+}
+
+// namesAfter is inlineNames with something else before it.
+func (c integrationCredential) namesAfter(names []string, conjunction string) string {
 	for _, option := range c.inline {
 		root, _, _ := strings.Cut(option.path.String(), ".")
 		if name := "`" + root + "`"; !slices.Contains(names, name) {
 			names = append(names, name)
 		}
 	}
-	return strings.Join(names, " or ")
+	return joinNames(names, conjunction)
 }
 
-// optionNames lists the inline options with or without a secret, for a
-// sentence.
-func (c integrationCredential) optionNames(withSecret bool) string {
+// optionNames lists the inline options that match, for a sentence.
+func (c integrationCredential) optionNames(match func(inlineCredential) bool) string {
 	var names []string
 	for _, option := range c.inline {
-		if len(option.secrets) > 0 == withSecret {
+		if match(option) {
 			names = append(names, "`"+option.path.String()+"`")
 		}
 	}
-	return strings.Join(names, " or ")
+	return joinNames(names, "or")
+}
+
+func joinNames(names []string, conjunction string) string {
+	if len(names) < 3 {
+		return strings.Join(names, " "+conjunction+" ")
+	}
+	last := len(names) - 1
+	return strings.Join(names[:last], ", ") + " " + conjunction + " " + names[last]
 }
 
 // resourceNames lists the accepted credential resources for a sentence.
@@ -175,21 +259,21 @@ func (c integrationCredential) resourceNames() string {
 	for i, name := range c.resources {
 		names[i] = "`mondoo_credential_" + name + "`"
 	}
-	return strings.Join(names, " or ")
+	return joinNames(names, "or")
 }
 
 // attribute is the credential_mrn attribute of the integration.
 func (c integrationCredential) attribute() schema.StringAttribute {
 	description := fmt.Sprintf("MRN of the stored credential to authenticate with: the `mrn` of a %s. "+
 		"It has to belong to exactly the same organization or space as the integration: "+
-		"a credential of the organization doesn't work for an integration in one of its spaces. Set either this or %s.",
-		c.resourceNames(), c.inlineNames())
+		"a credential of the organization doesn't work for an integration in one of its spaces. Set either %s.",
+		c.resourceNames(), c.namesAfter([]string{"this"}, "or"))
 	if len(c.owned) > 0 {
 		names := make([]string, len(c.owned))
 		for i, o := range c.owned {
 			names[i] = "`" + o.name + "`"
 		}
-		description += fmt.Sprintf(" Leave out %s, which the credential has its own value for.", strings.Join(names, " and "))
+		description += fmt.Sprintf(" Leave out %s, which the credential has its own value for.", joinNames(names, "and"))
 	}
 	return schema.StringAttribute{
 		MarkdownDescription: description,
@@ -199,17 +283,32 @@ func (c integrationCredential) attribute() schema.StringAttribute {
 
 // description is what the integration adds to its own description.
 func (c integrationCredential) description() string {
-	var withoutSecret string
-	if names := c.optionNames(false); names != "" {
-		withoutSecret = fmt.Sprintf("Moving from %s to `credential_mrn` always replaces the integration. ", names)
+	secrets := c.optionNames(func(o inlineCredential) bool { return len(o.secrets) > 0 })
+	stored := c.optionNames(func(o inlineCredential) bool { return len(o.secrets) > 0 && !o.kept })
+	notStored := c.optionNames(func(o inlineCredential) bool { return len(o.secrets) == 0 || o.kept })
+
+	moving := ""
+	switch {
+	case c.alwaysInPlace:
+		moving = fmt.Sprintf("Moving an existing integration from %s to `credential_mrn` updates it in place. ", stored)
+	case stored != "":
+		moving = fmt.Sprintf("Moving an existing integration from %s to `credential_mrn` updates it in place if Mondoo already keeps the inline secret "+
+			"as a stored credential, which is the case for newer integrations. Otherwise it replaces the integration. The plan shows which. ", stored)
 	}
-	return fmt.Sprintf("\n\nWe recommend a stored credential (`credential_mrn`) over an inline secret (%[1]s): "+
+	if stored != "" {
+		moving += "After an update in place, the credential that Mondoo made from the inline secret is still there, but unused. "
+	}
+	if notStored != "" {
+		moving += fmt.Sprintf("Moving from %s to `credential_mrn` always replaces the integration. ", notStored)
+	}
+	if c.sameKind {
+		moving += fmt.Sprintf("Switching between a %s always replaces the integration. If the plan can't tell yet, because the same apply creates the credential, "+
+			"that apply fails, and the next one replaces the integration. ", strings.ReplaceAll(c.resourceNames(), " or ", " and a "))
+	}
+	return fmt.Sprintf("\n\nWe recommend a stored credential (`credential_mrn`) over an inline secret (%s): "+
 		"several integrations can share it, and you can change it in one place.\n\n"+
-		"Moving an existing integration from %[1]s to `credential_mrn` updates it in place if Mondoo already keeps the inline secret "+
-		"as a stored credential, which is the case for newer integrations. Otherwise it replaces the integration. The plan shows which. "+
-		"After an update in place, the credential that Mondoo made from the inline secret is still there, but unused. "+
-		"%[2]sTo go back from `credential_mrn` to %[3]s, you have to recreate the integration, for example with `terraform taint`.",
-		c.optionNames(true), withoutSecret, c.inlineNames())
+		"%sTo go back from `credential_mrn` to %s, you have to recreate the integration, for example with `terraform taint`.",
+		secrets, moving, c.inlineNames())
 }
 
 func (c integrationCredential) Description(ctx context.Context) string {
@@ -217,7 +316,7 @@ func (c integrationCredential) Description(ctx context.Context) string {
 }
 
 func (c integrationCredential) MarkdownDescription(_ context.Context) string {
-	return fmt.Sprintf("Set either `credential_mrn` or %s.", c.inlineNames())
+	return fmt.Sprintf("Set only one of %s.", c.namesAfter([]string{"`credential_mrn`"}, "and"))
 }
 
 func (c integrationCredential) ValidateResource(ctx context.Context, req resource.ValidateConfigRequest, resp *resource.ValidateConfigResponse) {
@@ -248,6 +347,10 @@ func (c integrationCredential) validate(ctx context.Context, config attributeGet
 		if !diags.HasError() && !v.IsUnknown() {
 			diags.Append(config.GetAttribute(ctx, p, &v)...)
 		}
+		// An option that is switched off is the same as one that is left out.
+		if b, ok := v.(types.Bool); ok && !b.IsUnknown() && !b.ValueBool() {
+			return types.BoolNull()
+		}
 		return v
 	}
 	ref := value(path.Root("credential_mrn"))
@@ -274,7 +377,7 @@ func (c integrationCredential) validate(ctx context.Context, config attributeGet
 	var known []path.Path
 	for i, option := range c.inline {
 		if counts(ref) && counts(options[i]) {
-			diags.AddAttributeError(path.Root("credential_mrn"), "Conflicting Credentials", fmt.Sprintf("Set either `credential_mrn` or %s, not both.", c.inlineNames()))
+			diags.AddAttributeError(path.Root("credential_mrn"), "Conflicting Credentials", fmt.Sprintf("Set only one of %s.", c.namesAfter([]string{"`credential_mrn`"}, "and")))
 			break
 		}
 		if credentialIsSet(options[i]) && !options[i].IsUnknown() {
@@ -371,34 +474,44 @@ func (c integrationCredential) modifyPlan(ctx context.Context, client *ExtendedG
 			c.withReplaceNote(fmt.Sprintf("The integration uses the stored credential %s. Without `credential_mrn`, Mondoo would %s. "+
 				"Set `credential_mrn` again, or recreate the integration: run `terraform taint` for it, and then apply.", oldRef.ValueString(), effect)))
 
-	case !credentialIsSet(oldRef) && credentialIsSet(ref):
-		inUse, err := credentialInUse(ctx, client, mrn.ValueString())
+	case credentialIsSet(ref) && !ref.Equal(oldRef):
+		reason, err := c.replaceReason(ctx, client, mrn.ValueString(), oldRef, ref)
 		if err != nil {
 			// Never replace a working integration on a guess.
 			resp.Diagnostics.AddAttributeWarning(path.Root("credential_mrn"), "Unable to Check the Integration",
 				fmt.Sprintf("Terraform plans to update the integration in place, but can't tell whether Mondoo allows that. "+
-					"If the apply fails because the integration doesn't use a stored credential yet, recreate it: run `terraform taint` for it, and then apply. Got error: %s", err))
+					"If the apply fails because Mondoo can't switch the integration to this credential, recreate it: run `terraform taint` for it, and then apply. Got error: %s", err))
 			return
 		}
-		if inUse == "" {
-			if refusal := c.refusal(ctx, client, req, ref); refusal != "" {
-				resp.Diagnostics.AddAttributeError(path.Root("credential_mrn"), "Can't Replace the Integration", refusal+
-					" The integration doesn't use a stored credential yet, so Terraform would have to delete it before it creates a new one with this credential.")
-				return
-			}
-			resp.RequiresReplace = append(resp.RequiresReplace, path.Root("credential_mrn"))
-			resp.Diagnostics.AddAttributeWarning(path.Root("credential_mrn"), "Integration Will Be Replaced",
-				c.withReplaceNote("The integration doesn't use a stored credential yet, and Mondoo can't switch it to one. "+
-					"Terraform deletes it and creates a new one."))
+		if reason == "" {
+			return
 		}
+		if _, applying := client.createdCredentials.Load(ref.ValueString()); applying {
+			// The plan was to update, and Terraform doesn't let the apply replace.
+			resp.Diagnostics.AddAttributeError(path.Root("credential_mrn"), "Can't Switch the Integration in Place",
+				c.withReplaceNote(reason+" Terraform couldn't tell before it created the credential. Apply again to replace the integration."))
+			return
+		}
+		if refusal := c.refusal(ctx, client, req, ref); refusal != "" {
+			resp.Diagnostics.AddAttributeError(path.Root("credential_mrn"), "Can't Replace the Integration",
+				refusal+" "+reason+" Terraform would have to delete it before it creates a new one with this credential.")
+			return
+		}
+		resp.RequiresReplace = append(resp.RequiresReplace, path.Root("credential_mrn"))
+		resp.Diagnostics.AddAttributeWarning(path.Root("credential_mrn"), "Integration Will Be Replaced",
+			c.withReplaceNote(reason+" Terraform deletes it and creates a new one."))
 
 	case !credentialIsSet(ref) && secret != nil:
 		// This is only a hint, so a failed lookup doesn't matter.
 		if inUse, err := credentialInUse(ctx, client, mrn.ValueString()); err == nil && inUse != "" {
+			inPlace := "to `credential_mrn` in place"
+			if c.sameKind {
+				inPlace = "in place to another credential of the same type"
+			}
 			resp.Diagnostics.AddAttributeWarning(path.Root("credential_mrn"), "Stored Credential Recommended",
 				fmt.Sprintf("The integration uses the stored credential %s, and this change writes `%s` into it. "+
 					"If that credential is managed elsewhere, for example by a %s, set `credential_mrn` instead. "+
-					"Mondoo can switch this integration to `credential_mrn` in place.", inUse, secret, c.resourceNames()))
+					"Mondoo can switch this integration %s.", inUse, secret, c.resourceNames(), inPlace))
 		}
 	}
 }
@@ -459,6 +572,38 @@ func scopeAttribute(ctx context.Context, from attributeGetter, name string) type
 		return types.StringNull()
 	}
 	return value
+}
+
+// replaceReason says why the API can't switch the integration to the credential
+// ref, or returns an empty string if it can.
+func (c integrationCredential) replaceReason(ctx context.Context, client *ExtendedGqlClient, mrn string, oldRef, ref types.String) (string, error) {
+	if c.alwaysInPlace || (credentialIsSet(oldRef) && !c.sameKind) {
+		return "", nil
+	}
+	inUse, err := credentialInUse(ctx, client, mrn)
+	if err != nil {
+		return "", err
+	}
+	if inUse == "" {
+		return "The integration doesn't use a stored credential yet, and Mondoo can't switch it to one.", nil
+	}
+	// The kind of a credential that the same apply creates isn't known yet.
+	if !c.sameKind || ref.IsUnknown() || ref.ValueString() == inUse {
+		return "", nil
+	}
+	current, err := findCredential(ctx, client, inUse)
+	if err != nil {
+		return "", err
+	}
+	next, err := findCredential(ctx, client, ref.ValueString())
+	if err != nil {
+		return "", err
+	}
+	if current == nil || next == nil || current.Kind == next.Kind {
+		return "", nil
+	}
+	return fmt.Sprintf("The integration authenticates with a %s, and Mondoo can't switch it to a %s.",
+		credentialResourceName(current.Kind), credentialResourceName(next.Kind)), nil
 }
 
 func (c integrationCredential) withReplaceNote(detail string) string {

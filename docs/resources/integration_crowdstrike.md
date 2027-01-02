@@ -4,11 +4,17 @@ page_title: "mondoo_integration_crowdstrike Resource - terraform-provider-mondoo
 subcategory: ""
 description: |-
   CrowdStrike Falcon for Cloud integration. Create it in a Mondoo organization (org_id), whose asset routing rules place the assets into spaces, or in a space (space_id).
+  We recommend a stored credential (credential_mrn) over an inline secret (client_secret): several integrations can share it, and you can change it in one place.
+  Moving an existing integration from client_secret to credential_mrn updates it in place. After an update in place, the credential that Mondoo made from the inline secret is still there, but unused. To go back from credential_mrn to client_secret, you have to recreate the integration, for example with terraform taint.
 ---
 
 # mondoo_integration_crowdstrike (Resource)
 
 CrowdStrike Falcon for Cloud integration. Create it in a Mondoo organization (`org_id`), whose asset routing rules place the assets into spaces, or in a space (`space_id`).
+
+We recommend a stored credential (`credential_mrn`) over an inline secret (`client_secret`): several integrations can share it, and you can change it in one place.
+
+Moving an existing integration from `client_secret` to `credential_mrn` updates it in place. After an update in place, the credential that Mondoo made from the inline secret is still there, but unused. To go back from `credential_mrn` to `client_secret`, you have to recreate the integration, for example with `terraform taint`.
 
 ## Example Usage
 
@@ -25,21 +31,21 @@ variable "client_secret" {
   sensitive   = true
 }
 
-variable "cloud" {
-  description = "The Falcon Cloud to connect"
-  type        = string
-}
-
 provider "mondoo" {
   space = "hungry-poet-123456"
 }
 
-# Set up the CrowdStrike integration
-resource "mondoo_integration_crowdstrike" "crowdstrike_integration" {
-  name          = "CrowdStrike Integration"
+# Store the Falcon API client in Mondoo
+resource "mondoo_credential_crowdstrike" "example" {
+  name          = "Falcon API client"
   client_id     = var.client_id
   client_secret = var.client_secret
-  cloud         = var.cloud
+}
+
+# Set up the CrowdStrike integration
+resource "mondoo_integration_crowdstrike" "crowdstrike_integration" {
+  name           = "CrowdStrike Integration"
+  credential_mrn = mondoo_credential_crowdstrike.example.mrn
 
   # Optional: also import Falcon alerts and quarantined files (needs the
   # Alerts: Read and Quarantined Files: Read API scopes). Spotlight
@@ -88,20 +94,33 @@ variable "falcon_us_client_secret" {
 
 provider "mondoo" {}
 
-resource "mondoo_integration_crowdstrike" "eu" {
+# The credentials have to belong to the organization, too
+resource "mondoo_credential_crowdstrike" "eu" {
   org_id        = "your-org-1234567"
-  name          = "CrowdStrike EU"
+  name          = "Falcon API client EU"
   client_id     = var.falcon_eu_client_id
   client_secret = var.falcon_eu_client_secret
-  cloud         = "eu-1"
+  base_url      = "eu-1"
+}
+
+resource "mondoo_integration_crowdstrike" "eu" {
+  org_id         = "your-org-1234567"
+  name           = "CrowdStrike EU"
+  credential_mrn = mondoo_credential_crowdstrike.eu.mrn
+}
+
+resource "mondoo_credential_crowdstrike" "us" {
+  org_id        = "your-org-1234567"
+  name          = "Falcon API client US"
+  client_id     = var.falcon_us_client_id
+  client_secret = var.falcon_us_client_secret
+  base_url      = "us-1"
 }
 
 resource "mondoo_integration_crowdstrike" "us" {
-  org_id        = "your-org-1234567"
-  name          = "CrowdStrike US"
-  client_id     = var.falcon_us_client_id
-  client_secret = var.falcon_us_client_secret
-  cloud         = "us-1"
+  org_id         = "your-org-1234567"
+  name           = "CrowdStrike US"
+  credential_mrn = mondoo_credential_crowdstrike.us.mrn
 }
 
 # Route each tenant's hosts into its own space
@@ -137,13 +156,14 @@ resource "mondoo_asset_routing_rule" "crowdstrike_us" {
 
 ### Required
 
-- `client_id` (String) Client ID used for authentication with the CrowdStrike Falcon platform.
-- `client_secret` (String, Sensitive) Client secret used for authentication with the CrowdStrike Falcon platform.
 - `name` (String) Name of the integration.
 
 ### Optional
 
+- `client_id` (String) Client ID used for authentication with the CrowdStrike Falcon platform. Required unless `credential_mrn` is set.
+- `client_secret` (String, Sensitive) Client secret used for authentication with the CrowdStrike Falcon platform. Set either this or `credential_mrn`.
 - `cloud` (String) The Falcon Cloud to connect to.
+- `credential_mrn` (String) MRN of the stored credential to authenticate with: the `mrn` of a `mondoo_credential_crowdstrike`. It has to belong to exactly the same organization or space as the integration: a credential of the organization doesn't work for an integration in one of its spaces. Set either this or `client_secret`. Leave out `client_id` and `cloud`, which the credential has its own value for.
 - `finding_types` (Set of String) Kinds of findings to import besides Spotlight vulnerabilities, which are always imported. Add `THREAT` to import Falcon endpoint alerts and quarantined files; the API client then needs the `Alerts: Read` and `Quarantined Files: Read` scopes. Allowed values: `VULNERABILITY`, `THREAT`. Omit it to keep what is stored (vulnerabilities only on a new integration); set it to `[]` to go back to vulnerabilities only.
 - `import_host_groups` (Set of String) Import only hosts that belong to these Falcon host groups, given as host group IDs (32 hexadecimal characters, at most 100). Empty imports hosts of every group. The API stores the IDs in lowercase. Omit it to keep what is stored (every group on a new integration); set it to `[]` to import every host group again.
 - `member_cid` (String) CID selector for cases when the client ID and secret have access to multiple CIDs.

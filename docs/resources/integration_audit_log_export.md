@@ -107,7 +107,7 @@ output "integration_mrn" {
 
 ### Optional
 
-- `credential_mrn` (String) MRN of the stored credential to authenticate with: the `mrn` of a `mondoo_credential_gcp_service_account`. It has to belong to exactly the same organization or space as the integration: a credential of the organization doesn't work for an integration in one of its spaces. Set either this or `service_account_json` or `wif_audience`.
+- `credential_mrn` (String) MRN of the stored credential to authenticate with: the `mrn` of a `mondoo_credential_gcp_service_account`. It has to belong to exactly the same organization or space as the integration: a credential of the organization doesn't work for an integration in one of its spaces. Set either this, `service_account_json` or `wif_audience`.
 - `include_historical` (Boolean) Whether to include historical audit logs on first export. Default false.
 - `org_id` (String) Mondoo organization identifier. Use this for org-scoped integrations. Conflicts with `scope_mrn`.
 - `scope_mrn` (String) Scope MRN for the integration. Use `//platform.api.mondoo.app` for platform-level exports, which can't use `credential_mrn`. Conflicts with `org_id`.

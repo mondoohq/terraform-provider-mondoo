@@ -4,11 +4,20 @@ page_title: "mondoo_integration_ms365 Resource - terraform-provider-mondoo"
 subcategory: ""
 description: |-
   Continuously monitor your Microsoft 365 resources for misconfigurations and vulnerabilities. To learn more, read the Mondoo documentation https://mondoo.com/docs/platform/infra/saas/ms365/ms365-auto/. Create it in a Mondoo organization (org_id), whose asset routing rules place the assets into spaces, or in a space (space_id).
+  We recommend a stored credential (credential_mrn) over an inline secret (credentials): several integrations can share it, and you can change it in one place.
+  Moving an existing integration from credentials to credential_mrn updates it in place if Mondoo already keeps the inline secret as a stored credential, which is the case for newer integrations. Otherwise it replaces the integration. The plan shows which. After an update in place, the credential that Mondoo made from the inline secret is still there, but unused. Switching between a mondoo_credential_entra_certificate and a mondoo_credential_entra_client_secret always replaces the integration. If the plan can't tell yet, because the same apply creates the credential, that apply fails, and the next one replaces the integration. To go back from credential_mrn to credentials, you have to recreate the integration, for example with terraform taint.
+  Mondoo can only check SharePoint Online with a certificate, not with a client secret (mondoo_credential_entra_client_secret).
 ---
 
 # mondoo_integration_ms365 (Resource)
 
 Continuously monitor your Microsoft 365 resources for misconfigurations and vulnerabilities. To learn more, read the [Mondoo documentation](https://mondoo.com/docs/platform/infra/saas/ms365/ms365-auto/). Create it in a Mondoo organization (`org_id`), whose asset routing rules place the assets into spaces, or in a space (`space_id`).
+
+We recommend a stored credential (`credential_mrn`) over an inline secret (`credentials`): several integrations can share it, and you can change it in one place.
+
+Moving an existing integration from `credentials` to `credential_mrn` updates it in place if Mondoo already keeps the inline secret as a stored credential, which is the case for newer integrations. Otherwise it replaces the integration. The plan shows which. After an update in place, the credential that Mondoo made from the inline secret is still there, but unused. Switching between a `mondoo_credential_entra_certificate` and a `mondoo_credential_entra_client_secret` always replaces the integration. If the plan can't tell yet, because the same apply creates the credential, that apply fails, and the next one replaces the integration. To go back from `credential_mrn` to `credentials`, you have to recreate the integration, for example with `terraform taint`.
+
+Mondoo can only check SharePoint Online with a certificate, not with a client secret (`mondoo_credential_entra_client_secret`).
 
 ## Example Usage
 
@@ -274,14 +283,24 @@ provider "mondoo" {
   space = "hungry-poet-123456"
 }
 
+# Store the certificate and its private key in Mondoo
+resource "mondoo_credential_entra_certificate" "example" {
+  name        = local.mondoo_security_integration_name
+  tenant_id   = var.tenant_id
+  client_id   = azuread_application.mondoo_security.client_id
+  certificate = join("\n", [tls_self_signed_cert.credential.cert_pem, tls_private_key.credential.private_key_pem])
+
+  # wait until the application accepts the certificate
+  depends_on = [
+    azuread_application_certificate.mondoo_security_integration,
+    azuread_service_principal.mondoo_security,
+  ]
+}
+
 # Set up the Microsoft 365 integration
 resource "mondoo_integration_ms365" "ms365_integration" {
-  name      = "Ms365 ${local.mondoo_security_integration_name}"
-  tenant_id = var.tenant_id
-  client_id = azuread_application.mondoo_security.client_id
-  credentials = {
-    pem_file = join("\n", [tls_self_signed_cert.credential.cert_pem, tls_private_key.credential.private_key_pem])
-  }
+  name           = "Ms365 ${local.mondoo_security_integration_name}"
+  credential_mrn = mondoo_credential_entra_certificate.example.mrn
   # wait for the permissions to be provisioned
   depends_on = [
     azuread_application.mondoo_security,
@@ -296,15 +315,16 @@ resource "mondoo_integration_ms365" "ms365_integration" {
 
 ### Required
 
-- `client_id` (String) Azure client ID.
-- `credentials` (Attributes) (see [below for nested schema](#nestedatt--credentials))
 - `name` (String) Name of the integration.
-- `tenant_id` (String) Azure tenant ID.
 
 ### Optional
 
+- `client_id` (String) Azure client ID. Required unless `credential_mrn` is set.
+- `credential_mrn` (String) MRN of the stored credential to authenticate with: the `mrn` of a `mondoo_credential_entra_certificate` or `mondoo_credential_entra_client_secret`. It has to belong to exactly the same organization or space as the integration: a credential of the organization doesn't work for an integration in one of its spaces. Set either this or `credentials`. Leave out `tenant_id` and `client_id`, which the credential has its own value for.
+- `credentials` (Attributes) Inline secret. Set either this or `credential_mrn`. (see [below for nested schema](#nestedatt--credentials))
 - `org_id` (String) Mondoo organization identifier. Set this to create the integration in the organization. Conflicts with `space_id`.
 - `space_id` (String) Mondoo space identifier. If neither `space_id` nor `org_id` is set, the provider space is used.
+- `tenant_id` (String) Azure tenant ID. Required unless `credential_mrn` is set.
 
 ### Read-Only
 

@@ -27,6 +27,8 @@ import (
 // Ensure provider defined types fully satisfy framework interfaces.
 var _ resource.Resource = (*integrationCrowdstrikeResource)(nil)
 var _ resource.ResourceWithImportState = (*integrationCrowdstrikeResource)(nil)
+var _ resource.ResourceWithConfigValidators = (*integrationCrowdstrikeResource)(nil)
+var _ resource.ResourceWithModifyPlan = (*integrationCrowdstrikeResource)(nil)
 
 func NewIntegrationCrowdstrikeResource() resource.Resource {
 	return &integrationCrowdstrikeResource{}
@@ -52,6 +54,8 @@ type integrationCrowdstrikeResourceModel struct {
 	Severities   types.Set    `tfsdk:"severities"`
 
 	ImportHostGroups types.Set `tfsdk:"import_host_groups"`
+
+	CredentialMrn types.String `tfsdk:"credential_mrn"`
 }
 
 // crowdstrikeHostGroupIDPattern matches a Falcon host group ID: 32 hex
@@ -82,10 +86,11 @@ var crowdstrikeSeverities = []string{
 func (m integrationCrowdstrikeResourceModel) GetConfigurationOptions(ctx context.Context) (*mondoov1.CrowdstrikeFalconConfigurationOptionsInput, diag.Diagnostics) {
 	var diags diag.Diagnostics
 	opts := &mondoov1.CrowdstrikeFalconConfigurationOptionsInput{
-		ClientId:     mondoov1.String(m.ClientId.ValueString()),
-		ClientSecret: mondoov1.NewStringPtr(mondoov1.String(m.ClientSecret.ValueString())),
-		Cloud:        mondoov1.NewStringPtr(mondoov1.String(m.Cloud.ValueString())),
-		MemberCID:    mondoov1.NewStringPtr(mondoov1.String(m.MemberCID.ValueString())),
+		ClientId:      mondoov1.String(m.ClientId.ValueString()),
+		ClientSecret:  OptionalString(m.ClientSecret),
+		CredentialMrn: OptionalString(m.CredentialMrn),
+		Cloud:         mondoov1.NewStringPtr(mondoov1.String(m.Cloud.ValueString())),
+		MemberCID:     mondoov1.NewStringPtr(mondoov1.String(m.MemberCID.ValueString())),
 	}
 	findingTypes, d := enumSetToInput[mondoov1.CrowdstrikeFalconFindingType](ctx, m.FindingTypes)
 	diags.Append(d...)
@@ -170,7 +175,7 @@ func (r *integrationCrowdstrikeResource) Metadata(_ context.Context, req resourc
 
 func (r *integrationCrowdstrikeResource) Schema(_ context.Context, _ resource.SchemaRequest, resp *resource.SchemaResponse) {
 	resp.Schema = schema.Schema{
-		MarkdownDescription: "CrowdStrike Falcon for Cloud integration." + " " + orgScopedIntegrationDescription,
+		MarkdownDescription: "CrowdStrike Falcon for Cloud integration." + " " + orgScopedIntegrationDescription + integrationCrowdstrikeCredential.description(),
 		Attributes: map[string]schema.Attribute{
 			"org_id":   integrationOrgIDAttribute(),
 			"space_id": integrationSpaceIDAttribute(),
@@ -189,14 +194,15 @@ func (r *integrationCrowdstrikeResource) Schema(_ context.Context, _ resource.Sc
 				},
 			},
 			"client_id": schema.StringAttribute{
-				MarkdownDescription: "Client ID used for authentication with the CrowdStrike Falcon platform.",
-				Required:            true,
+				MarkdownDescription: "Client ID used for authentication with the CrowdStrike Falcon platform. Required unless `credential_mrn` is set.",
+				Optional:            true,
 			},
 			"client_secret": schema.StringAttribute{
-				MarkdownDescription: "Client secret used for authentication with the CrowdStrike Falcon platform.",
-				Required:            true,
+				MarkdownDescription: "Client secret used for authentication with the CrowdStrike Falcon platform. Set either this or `credential_mrn`.",
+				Optional:            true,
 				Sensitive:           true,
 			},
+			"credential_mrn": integrationCrowdstrikeCredential.attribute(),
 			"cloud": schema.StringAttribute{
 				MarkdownDescription: "The Falcon Cloud to connect to.",
 				Optional:            true,
@@ -255,6 +261,14 @@ func (r *integrationCrowdstrikeResource) Schema(_ context.Context, _ resource.Sc
 			},
 		},
 	}
+}
+
+func (r *integrationCrowdstrikeResource) ConfigValidators(_ context.Context) []resource.ConfigValidator {
+	return []resource.ConfigValidator{integrationCrowdstrikeCredential}
+}
+
+func (r *integrationCrowdstrikeResource) ModifyPlan(ctx context.Context, req resource.ModifyPlanRequest, resp *resource.ModifyPlanResponse) {
+	integrationCrowdstrikeCredential.modifyPlan(ctx, r.client, req, resp)
 }
 
 func (r *integrationCrowdstrikeResource) Configure(ctx context.Context, req resource.ConfigureRequest, resp *resource.ConfigureResponse) {

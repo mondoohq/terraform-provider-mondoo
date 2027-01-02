@@ -7,9 +7,7 @@ import (
 	"context"
 	"fmt"
 
-	"github.com/hashicorp/terraform-plugin-framework-validators/resourcevalidator"
 	"github.com/hashicorp/terraform-plugin-framework-validators/stringvalidator"
-	"github.com/hashicorp/terraform-plugin-framework/path"
 	"github.com/hashicorp/terraform-plugin-framework/resource"
 	"github.com/hashicorp/terraform-plugin-framework/resource/schema"
 	"github.com/hashicorp/terraform-plugin-framework/resource/schema/planmodifier"
@@ -24,6 +22,7 @@ import (
 var _ resource.Resource = (*integrationGcpResource)(nil)
 var _ resource.ResourceWithImportState = (*integrationGcpResource)(nil)
 var _ resource.ResourceWithConfigValidators = (*integrationGcpResource)(nil)
+var _ resource.ResourceWithModifyPlan = (*integrationGcpResource)(nil)
 
 func NewIntegrationGcpResource() resource.Resource {
 	return &integrationGcpResource{}
@@ -45,7 +44,8 @@ type integrationGcpResourceModel struct {
 	WifSubject types.String `tfsdk:"wif_subject"`
 
 	// credentials
-	Credential integrationGcpCredentialModel `tfsdk:"credentials"`
+	CredentialMrn types.String                   `tfsdk:"credential_mrn"`
+	Credential    *integrationGcpCredentialModel `tfsdk:"credentials"`
 }
 
 type integrationGcpCredentialModel struct {
@@ -67,8 +67,12 @@ func stringOrNull(s string) types.String {
 
 func (m integrationGcpResourceModel) GetConfigurationOptions() *mondoov1.GcpConfigurationOptionsInput {
 	opts := &mondoov1.GcpConfigurationOptionsInput{
-		ProjectId:   mondoov1.NewStringPtr(mondoov1.String(m.ProjectId.ValueString())),
-		DiscoverAll: mondoov1.NewBooleanPtr(mondoov1.Boolean(true)),
+		ProjectId:     mondoov1.NewStringPtr(mondoov1.String(m.ProjectId.ValueString())),
+		DiscoverAll:   mondoov1.NewBooleanPtr(mondoov1.Boolean(true)),
+		CredentialMrn: OptionalString(m.CredentialMrn),
+	}
+	if m.Credential == nil {
+		return opts
 	}
 
 	if !m.Credential.PrivateKey.IsNull() && !m.Credential.PrivateKey.IsUnknown() {
@@ -91,7 +95,7 @@ func (r *integrationGcpResource) Metadata(ctx context.Context, req resource.Meta
 
 func (r *integrationGcpResource) Schema(ctx context.Context, req resource.SchemaRequest, resp *resource.SchemaResponse) {
 	resp.Schema = schema.Schema{
-		MarkdownDescription: `Continuously scan GCP organizations and projects for misconfigurations and vulnerabilities.` + " " + orgScopedIntegrationDescription,
+		MarkdownDescription: `Continuously scan GCP organizations and projects for misconfigurations and vulnerabilities.` + " " + orgScopedIntegrationDescription + integrationGcpCredential.description(),
 		Attributes: map[string]schema.Attribute{
 			"org_id":   integrationOrgIDAttribute(),
 			"space_id": integrationSpaceIDAttribute(),
@@ -120,9 +124,10 @@ func (r *integrationGcpResource) Schema(ctx context.Context, req resource.Schema
 					stringplanmodifier.UseStateForUnknown(),
 				},
 			},
+			"credential_mrn": integrationGcpCredential.attribute(),
 			"credentials": schema.SingleNestedAttribute{
-				MarkdownDescription: "Credentials for the GCP integration. Provide either a static service account `private_key` or a `wif` block for workload identity federation.",
-				Required:            true,
+				MarkdownDescription: "Credentials for the GCP integration. Provide either a static service account `private_key` or a `wif` block for workload identity federation. Set either this or `credential_mrn`.",
+				Optional:            true,
 				Attributes: map[string]schema.Attribute{
 					"private_key": schema.StringAttribute{
 						MarkdownDescription: "GCP service account JSON key. Mutually exclusive with `wif`.",
@@ -149,13 +154,12 @@ func (r *integrationGcpResource) Schema(ctx context.Context, req resource.Schema
 	}
 }
 
-func (r *integrationGcpResource) ConfigValidators(ctx context.Context) []resource.ConfigValidator {
-	return []resource.ConfigValidator{
-		resourcevalidator.ExactlyOneOf(
-			path.MatchRoot("credentials").AtName("private_key"),
-			path.MatchRoot("credentials").AtName("wif"),
-		),
-	}
+func (r *integrationGcpResource) ConfigValidators(_ context.Context) []resource.ConfigValidator {
+	return []resource.ConfigValidator{integrationGcpCredential}
+}
+
+func (r *integrationGcpResource) ModifyPlan(ctx context.Context, req resource.ModifyPlanRequest, resp *resource.ModifyPlanResponse) {
+	integrationGcpCredential.modifyPlan(ctx, r.client, req, resp)
 }
 
 func (r *integrationGcpResource) Configure(ctx context.Context, req resource.ConfigureRequest, resp *resource.ConfigureResponse) {
@@ -261,7 +265,7 @@ func (r *integrationGcpResource) Read(ctx context.Context, req resource.ReadRequ
 	}
 	opts := integration.ConfigurationOptions.GcpConfigurationOptions
 	data.WifSubject = types.StringValue(opts.WifSubject)
-	if data.Credential.Wif != nil {
+	if data.Credential != nil && data.Credential.Wif != nil {
 		data.Credential.Wif.Audience = types.StringValue(opts.WifAudience)
 		data.Credential.Wif.ServiceAccountEmail = stringOrNull(opts.WifServiceAccountEmail)
 	}
@@ -337,7 +341,7 @@ func (r *integrationGcpResource) ImportState(ctx context.Context, req resource.I
 		Name:       types.StringValue(integration.Name),
 		ProjectId:  types.StringValue(opts.ProjectId),
 		WifSubject: types.StringValue(opts.WifSubject),
-		Credential: integrationGcpCredentialModel{
+		Credential: &integrationGcpCredentialModel{
 			PrivateKey: types.StringPointerValue(nil),
 		},
 	}

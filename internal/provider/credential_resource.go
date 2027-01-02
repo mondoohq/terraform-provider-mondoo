@@ -192,6 +192,7 @@ func (r *credentialResource) Create(ctx context.Context, req resource.CreateRequ
 		resp.Diagnostics.AddError("Client Error", fmt.Sprintf("Unable to create credential. Got error: %s", err))
 		return
 	}
+	r.client.createdCredentials.Store(mutation.CreateCredentialV2.Credential.Mrn, true)
 
 	resp.State.Raw = req.Plan.Raw
 	resp.Diagnostics.Append(resp.State.SetAttribute(ctx, path.Root("mrn"), mutation.CreateCredentialV2.Credential.Mrn)...)

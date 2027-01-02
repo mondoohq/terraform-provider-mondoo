@@ -259,14 +259,24 @@ provider "mondoo" {
   space = "hungry-poet-123456"
 }
 
+# Store the certificate and its private key in Mondoo
+resource "mondoo_credential_entra_certificate" "example" {
+  name        = local.mondoo_security_integration_name
+  tenant_id   = var.tenant_id
+  client_id   = azuread_application.mondoo_security.client_id
+  certificate = join("\n", [tls_self_signed_cert.credential.cert_pem, tls_private_key.credential.private_key_pem])
+
+  # wait until the application accepts the certificate
+  depends_on = [
+    azuread_application_certificate.mondoo_security_integration,
+    azuread_service_principal.mondoo_security,
+  ]
+}
+
 # Set up the Microsoft 365 integration
 resource "mondoo_integration_ms365" "ms365_integration" {
-  name      = "Ms365 ${local.mondoo_security_integration_name}"
-  tenant_id = var.tenant_id
-  client_id = azuread_application.mondoo_security.client_id
-  credentials = {
-    pem_file = join("\n", [tls_self_signed_cert.credential.cert_pem, tls_private_key.credential.private_key_pem])
-  }
+  name           = "Ms365 ${local.mondoo_security_integration_name}"
+  credential_mrn = mondoo_credential_entra_certificate.example.mrn
   # wait for the permissions to be provisioned
   depends_on = [
     azuread_application.mondoo_security,

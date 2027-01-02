@@ -25,6 +25,8 @@ import (
 var _ resource.Resource = (*integrationMsIntuneResource)(nil)
 var _ resource.ResourceWithImportState = (*integrationMsIntuneResource)(nil)
 var _ resource.ResourceWithValidateConfig = (*integrationMsIntuneResource)(nil)
+var _ resource.ResourceWithConfigValidators = (*integrationMsIntuneResource)(nil)
+var _ resource.ResourceWithModifyPlan = (*integrationMsIntuneResource)(nil)
 
 func NewIntegrationMsIntuneResource() resource.Resource {
 	return &integrationMsIntuneResource{}
@@ -50,7 +52,8 @@ type integrationMsIntuneResourceModel struct {
 	AiDiscovery   types.Bool `tfsdk:"ai_discovery"`
 
 	// credentials
-	Credential integrationMsIntuneCredentialModel `tfsdk:"credentials"`
+	CredentialMrn types.String                        `tfsdk:"credential_mrn"`
+	Credential    *integrationMsIntuneCredentialModel `tfsdk:"credentials"`
 }
 
 type integrationMsIntuneCredentialModel struct {
@@ -65,10 +68,11 @@ func (m integrationMsIntuneResourceModel) GetConfigurationOptions() *mondoov1.Ms
 		// value and turning one off must reach the API as an explicit false.
 		ImportDevices: mondoov1.NewBooleanPtr(mondoov1.Boolean(m.ImportDevices.ValueBool())),
 		AiDiscovery:   mondoov1.NewBooleanPtr(mondoov1.Boolean(m.AiDiscovery.ValueBool())),
+		CredentialMrn: OptionalString(m.CredentialMrn),
 	}
 
-	if secret := m.Credential.ClientSecret.ValueString(); secret != "" {
-		opts.Password = mondoov1.NewStringPtr(mondoov1.String(secret))
+	if m.Credential != nil && m.Credential.ClientSecret.ValueString() != "" {
+		opts.Password = OptionalString(m.Credential.ClientSecret)
 	}
 
 	return opts
@@ -80,7 +84,7 @@ func (r *integrationMsIntuneResource) Metadata(ctx context.Context, req resource
 
 func (r *integrationMsIntuneResource) Schema(ctx context.Context, req resource.SchemaRequest, resp *resource.SchemaResponse) {
 	resp.Schema = schema.Schema{
-		MarkdownDescription: `Continuously scan and remediate your Microsoft Intune managed devices. To learn more, read the [Mondoo documentation](https://mondoo.com/docs/platform/infra/saas/ms365/ms365-auto/).` + " " + orgScopedIntegrationDescription + " In an organization, `import_devices` must be `true`.",
+		MarkdownDescription: `Continuously scan and remediate your Microsoft Intune managed devices. To learn more, read the [Mondoo documentation](https://mondoo.com/docs/platform/infra/saas/ms365/ms365-auto/).` + " " + orgScopedIntegrationDescription + " In an organization, `import_devices` must be `true`." + integrationMsIntuneCredential.description(),
 		Attributes: map[string]schema.Attribute{
 			"org_id":   integrationOrgIDAttribute(),
 			"space_id": integrationSpaceIDAttribute(),
@@ -99,12 +103,12 @@ func (r *integrationMsIntuneResource) Schema(ctx context.Context, req resource.S
 				},
 			},
 			"client_id": schema.StringAttribute{
-				MarkdownDescription: "Azure client ID.",
-				Required:            true,
+				MarkdownDescription: "Azure client ID. Required unless `credential_mrn` is set.",
+				Optional:            true,
 			},
 			"tenant_id": schema.StringAttribute{
-				MarkdownDescription: "Azure tenant ID.",
-				Required:            true,
+				MarkdownDescription: "Azure tenant ID. Required unless `credential_mrn` is set.",
+				Optional:            true,
 			},
 			"import_devices": schema.BoolAttribute{
 				MarkdownDescription: "Import the Intune-managed Windows devices and their detected software as assets. A device that is also scanned by cnspec is matched to its existing asset instead of creating a new one. Defaults to `false`.",
@@ -118,8 +122,10 @@ func (r *integrationMsIntuneResource) Schema(ctx context.Context, req resource.S
 				Computed:            true,
 				Default:             booldefault.StaticBool(false),
 			},
+			"credential_mrn": integrationMsIntuneCredential.attribute(),
 			"credentials": schema.SingleNestedAttribute{
-				Required: true,
+				MarkdownDescription: "Inline secret. Set either this or `credential_mrn`.",
+				Optional:            true,
 				Attributes: map[string]schema.Attribute{
 					"client_secret": schema.StringAttribute{
 						MarkdownDescription: "Client secret for the Intune integration.",
@@ -130,6 +136,14 @@ func (r *integrationMsIntuneResource) Schema(ctx context.Context, req resource.S
 			},
 		},
 	}
+}
+
+func (r *integrationMsIntuneResource) ConfigValidators(_ context.Context) []resource.ConfigValidator {
+	return []resource.ConfigValidator{integrationMsIntuneCredential}
+}
+
+func (r *integrationMsIntuneResource) ModifyPlan(ctx context.Context, req resource.ModifyPlanRequest, resp *resource.ModifyPlanResponse) {
+	integrationMsIntuneCredential.modifyPlan(ctx, r.client, req, resp)
 }
 
 func (r *integrationMsIntuneResource) Configure(ctx context.Context, req resource.ConfigureRequest, resp *resource.ConfigureResponse) {
@@ -225,8 +239,11 @@ func (r *integrationMsIntuneResource) Read(ctx context.Context, req resource.Rea
 		// schema mismatch; a real integration always carries its tenant). Keep the
 		// prior state then instead of writing false into it.
 		if opts := integration.ConfigurationOptions.MsIntuneConfigurationOptions; opts.TenantId != "" {
-			data.TenantId = types.StringValue(opts.TenantId)
-			data.ClientId = types.StringValue(opts.ClientId)
+			// With a stored credential, these are the credential's.
+			if !credentialIsSet(data.CredentialMrn) {
+				data.TenantId = types.StringValue(opts.TenantId)
+				data.ClientId = types.StringValue(opts.ClientId)
+			}
 			data.ImportDevices = types.BoolValue(opts.ImportDevices)
 			data.AiDiscovery = types.BoolValue(opts.AiDiscovery)
 		}
@@ -310,7 +327,7 @@ func (r *integrationMsIntuneResource) ImportState(ctx context.Context, req resou
 		// options
 		ImportDevices: types.BoolValue(opts.ImportDevices),
 		AiDiscovery:   types.BoolValue(opts.AiDiscovery),
-		Credential: integrationMsIntuneCredentialModel{
+		Credential: &integrationMsIntuneCredentialModel{
 			ClientSecret: types.StringPointerValue(nil),
 		},
 	}
@@ -321,7 +338,8 @@ func (r *integrationMsIntuneResource) ImportState(ctx context.Context, req resou
 
 func (r *integrationMsIntuneResource) ValidateConfig(ctx context.Context, req resource.ValidateConfigRequest, resp *resource.ValidateConfigResponse) {
 	var data integrationMsIntuneResourceModel
-	resp.Diagnostics.Append(req.Config.Get(ctx, &data)...)
+	resp.Diagnostics.Append(req.Config.GetAttribute(ctx, path.Root("org_id"), &data.OrgID)...)
+	resp.Diagnostics.Append(req.Config.GetAttribute(ctx, path.Root("import_devices"), &data.ImportDevices)...)
 	if resp.Diagnostics.HasError() {
 		return
 	}

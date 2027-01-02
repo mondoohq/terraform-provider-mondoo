@@ -53,7 +53,7 @@ resource "mondoo_export_bigquery" "example" {
 
 ### Optional
 
-- `credential_mrn` (String) MRN of the stored credential to authenticate with: the `mrn` of a `mondoo_credential_gcp_service_account`. It has to belong to exactly the same organization or space as the integration: a credential of the organization doesn't work for an integration in one of its spaces. Set either this or `service_account_key` or `credentials`.
+- `credential_mrn` (String) MRN of the stored credential to authenticate with: the `mrn` of a `mondoo_credential_gcp_service_account`. It has to belong to exactly the same organization or space as the integration: a credential of the organization doesn't work for an integration in one of its spaces. Set either this, `service_account_key` or `credentials`.
 - `credentials` (Attributes) Credentials for the BigQuery export. Provide `wif` for workload identity federation instead of the top-level `service_account_key`. (see [below for nested schema](#nestedatt--credentials))
 - `kms_key_name` (String) Optional Cloud KMS CryptoKey resource name for BigQuery query results (projects/PROJECT/locations/LOCATION/keyRings/RING/cryptoKeys/KEY). The key stays in Google Cloud KMS; Mondoo stores only the name. BigQuery must have permission to use it.
 - `scope_mrn` (String) The MRN of the scope (space, organization, or platform) for the export integration. An export of the platform can't use `credential_mrn`.

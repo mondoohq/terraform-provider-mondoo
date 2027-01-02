@@ -2,7 +2,7 @@ terraform {
   required_providers {
     mondoo = {
       source  = "mondoohq/mondoo"
-      version = ">= 0.19"
+      version = ">= 0.60"
     }
     google = {
       source  = "hashicorp/google"

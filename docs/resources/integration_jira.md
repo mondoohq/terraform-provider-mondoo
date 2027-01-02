@@ -4,11 +4,17 @@ page_title: "mondoo_integration_jira Resource - terraform-provider-mondoo"
 subcategory: ""
 description: |-
   Integrate the Jira ticket system with Mondoo to automatically create and close Jira issues based on Mondoo findings. Create it in a Mondoo organization (org_id), whose spaces can all file tickets through it, or in a space (space_id). An organization integration cannot auto-create tickets.
+  We recommend a stored credential (credential_mrn) over an inline secret (credentials): several integrations can share it, and you can change it in one place.
+  Moving an existing integration from credentials to credential_mrn updates it in place if Mondoo already keeps the inline secret as a stored credential, which is the case for newer integrations. Otherwise it replaces the integration. The plan shows which. After an update in place, the credential that Mondoo made from the inline secret is still there, but unused. To go back from credential_mrn to credentials, you have to recreate the integration, for example with terraform taint.
 ---
 
 # mondoo_integration_jira (Resource)
 
 Integrate the Jira ticket system with Mondoo to automatically create and close Jira issues based on Mondoo findings. Create it in a Mondoo organization (`org_id`), whose spaces can all file tickets through it, or in a space (`space_id`). An organization integration cannot auto-create tickets.
+
+We recommend a stored credential (`credential_mrn`) over an inline secret (`credentials`): several integrations can share it, and you can change it in one place.
+
+Moving an existing integration from `credentials` to `credential_mrn` updates it in place if Mondoo already keeps the inline secret as a stored credential, which is the case for newer integrations. Otherwise it replaces the integration. The plan shows which. After an update in place, the credential that Mondoo made from the inline secret is still there, but unused. To go back from `credential_mrn` to `credentials`, you have to recreate the integration, for example with `terraform taint`.
 
 ## Example Usage
 
@@ -23,34 +29,41 @@ provider "mondoo" {
   space = "hungry-poet-123456"
 }
 
+# Store the Jira API token in Mondoo
+resource "mondoo_credential_jira" "example" {
+  name      = "Jira API token"
+  host      = "https://your-instance.atlassian.net"
+  email     = "jira.owner@email.com"
+  api_token = var.jira_token
+}
+
 # Set up the Jira integration
 resource "mondoo_integration_jira" "jira_integration" {
-  name  = "My Jira Integration"
-  host  = "https://your-instance.atlassian.net"
-  email = "jira.owner@email.com"
+  name           = "My Jira Integration"
+  credential_mrn = mondoo_credential_jira.example.mrn
   # default_project = "MONDOO"
 
   auto_create = true
   auto_close  = true
-
-  credentials = {
-    token = var.jira_token
-  }
 }
 
 # Or set it up once for the organization: every space of the organization can
-# file tickets through it. An organization integration cannot set auto_create.
+# file tickets through it. An organization integration cannot set auto_create,
+# and its credential has to belong to the organization, too.
+resource "mondoo_credential_jira" "org_example" {
+  org_id    = "your-org-1234567"
+  name      = "Jira API token"
+  host      = "https://your-instance.atlassian.net"
+  email     = "jira.owner@email.com"
+  api_token = var.jira_token
+}
+
 resource "mondoo_integration_jira" "org_jira_integration" {
-  org_id = "your-org-1234567"
-  name   = "Organization Jira"
-  host   = "https://your-instance.atlassian.net"
-  email  = "jira.owner@email.com"
+  org_id         = "your-org-1234567"
+  name           = "Organization Jira"
+  credential_mrn = mondoo_credential_jira.org_example.mrn
 
   auto_close = true
-
-  credentials = {
-    token = var.jira_token
-  }
 }
 ```
 
@@ -59,16 +72,17 @@ resource "mondoo_integration_jira" "org_jira_integration" {
 
 ### Required
 
-- `credentials` (Attributes) (see [below for nested schema](#nestedatt--credentials))
-- `email` (String) Jira user email.
-- `host` (String) Jira host URL.
 - `name` (String) Name of the integration.
 
 ### Optional
 
 - `auto_close` (Boolean) Automatically close Jira issues for resolved Mondoo findings.
 - `auto_create` (Boolean) Automatically create Jira issues for Mondoo findings. This corresponds to the **'Create drift issues in this integration'** toggle in the Mondoo Console.
+- `credential_mrn` (String) MRN of the stored credential to authenticate with: the `mrn` of a `mondoo_credential_jira`, `mondoo_credential_jira_data_center_basic` or `mondoo_credential_jira_data_center_pat`. It has to belong to exactly the same organization or space as the integration: a credential of the organization doesn't work for an integration in one of its spaces. Set either this or `credentials`. Leave out `host` and `email`, which the credential has its own value for.
+- `credentials` (Attributes) Inline secret. Set either this or `credential_mrn`. (see [below for nested schema](#nestedatt--credentials))
 - `default_project` (String) Default Jira project (represented by the project key, such as `SEC` or `SECURITY`). This corresponds to the **'Select a default drift issue destination'** dropdown in the Mondoo Console.
+- `email` (String) Jira user email. Required unless `credential_mrn` is set.
+- `host` (String) Jira host URL. Required unless `credential_mrn` is set.
 - `org_id` (String) Mondoo organization identifier. Set this to create the integration in the organization. Conflicts with `space_id`.
 - `space_id` (String) Mondoo space identifier. If neither `space_id` nor `org_id` is set, the provider space is used.
 
