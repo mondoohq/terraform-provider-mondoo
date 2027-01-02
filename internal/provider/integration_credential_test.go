@@ -192,6 +192,14 @@ func (c integrationCredentialCase) orgAttribute() string {
 	return fmt.Sprintf("org_id = %q", c.org)
 }
 
+// scope is the MRN of the organization or space that the integration is in.
+func (c integrationCredentialCase) scope() string {
+	if c.org != "" {
+		return orgPrefix + c.org
+	}
+	return spacePrefix + fakeCredentialSpace
+}
+
 func (c integrationCredentialCase) address() string {
 	return "mondoo_" + c.name + ".test"
 }
@@ -746,33 +754,39 @@ func TestIntegrationSwitchCredentialReplaces(t *testing.T) {
 // integration before the API sees the credential, so the plan has to refuse what
 // the API would refuse.
 func TestIntegrationSwitchCredentialChecked(t *testing.T) {
-	const space, organization = spacePrefix + fakeCredentialSpace, orgPrefix + "example-org"
-	for i, tc := range integrationCredentialCases() {
-		accepted := tc.credential.resources[0]
+	const organization = orgPrefix + "other-org"
+	for _, tc := range integrationCredentialCases() {
+		space, accepted := tc.scope(), tc.credential.resources[0]
 		for name, c := range map[string]struct {
 			scope, resource string // of the credential
 			before, after   string // where the integration is
 			mrn             string // instead of the credential's own
 			fail            string // error of the lookup
 			want            string // expected error
-			each            bool   // for every integration, not only the first
+			on              string // the integration to test, or all of them
 		}{
-			"same space":               {scope: space, resource: accepted, each: true},
-			"organization, in a space": {scope: organization, resource: accepted, want: `to\s+exactly\s+the\s+same`, each: true},
-			"same organization":        {scope: organization, resource: accepted, before: `org_id = "example-org"`, after: `org_id = "example-org"`},
+			"same scope":        {scope: space, resource: accepted},
+			"other scope":       {scope: organization, resource: accepted, want: `to\s+exactly\s+the\s+same`},
+			"same organization": {scope: organization, resource: accepted, before: `org_id = "other-org"`, after: `org_id = "other-org"`, on: "integration_okta"},
 			"space, in an organization": {
-				scope: space, resource: accepted, before: `org_id = "example-org"`, after: `org_id = "example-org"`, want: `to\s+exactly\s+the\s+same`,
+				scope: space, resource: accepted, before: `org_id = "other-org"`, after: `org_id = "other-org"`, want: `to\s+exactly\s+the\s+same`, on: "integration_okta",
 			},
-			"moved with the credential": {scope: organization, resource: accepted, after: `org_id = "example-org"`},
+			"same scope_mrn": {
+				scope: organization, resource: accepted, before: `scope_mrn = "` + organization + `"`, after: `scope_mrn = "` + organization + `"`, on: "export_bigquery",
+			},
+			"other scope_mrn": {
+				scope: space, resource: accepted, before: `scope_mrn = "` + organization + `"`, after: `scope_mrn = "` + organization + `"`, want: `to\s+exactly\s+the\s+same`, on: "export_bigquery",
+			},
+			"moved with the credential": {scope: organization, resource: accepted, after: `org_id = "other-org"`, on: "integration_okta"},
 			"unknown space": {
-				scope: spacePrefix + "other-space", resource: accepted, after: "space_id = terraform_data.space.output",
+				scope: spacePrefix + "other-space", resource: accepted, after: "space_id = terraform_data.space.output", on: "integration_okta",
 			},
-			"other kind":     {scope: space, resource: "slack", want: "is\\s+a\\s+`mondoo_credential_slack`"},
-			"missing":        {scope: space, resource: accepted, mrn: space + "/credentials/missing", want: `doesn't\s+exist`},
-			"not an MRN":     {scope: space, resource: accepted, mrn: "missing", want: `not\s+a\s+credential\s+MRN`},
-			"lookup refused": {scope: space, resource: accepted, fail: "try again", want: `try\s+again`},
+			"other kind":     {scope: space, resource: "slack", want: "is\\s+a\\s+`mondoo_credential_slack`", on: "integration_okta"},
+			"missing":        {scope: space, resource: accepted, mrn: space + "/credentials/missing", want: `doesn't\s+exist`, on: "integration_okta"},
+			"not an MRN":     {scope: space, resource: accepted, mrn: "missing", want: `not\s+a\s+credential\s+MRN`, on: "integration_okta"},
+			"lookup refused": {scope: space, resource: accepted, fail: "try again", want: `try\s+again`, on: "integration_okta"},
 		} {
-			if i > 0 && !c.each {
+			if c.on != "" && c.on != tc.name {
 				continue
 			}
 			t.Run(tc.name+"/"+name, func(t *testing.T) {
@@ -990,6 +1004,18 @@ func TestIntegrationCredentialValidation(t *testing.T) {
 				unknown.ExpectError = known.ExpectError
 			}
 			steps["owned attribute"], steps["owned attribute, unknown reference"] = known, unknown
+		}
+
+		withScope := &fwresource.SchemaResponse{}
+		tc.new().Schema(context.Background(), fwresource.SchemaRequest{}, withScope)
+		if _, ok := withScope.Schema.Attributes["scope_mrn"]; ok {
+			inPlatform := tc
+			inPlatform.org = ""
+			scope := fmt.Sprintf("scope_mrn = %q", platformMrn)
+			refused := regexp.MustCompile(`No Stored Credentials at Platform Scope`)
+			steps["platform"] = resource.TestStep{Config: inPlatform.integration(scope, knownRef), ExpectError: refused}
+			steps["platform, unknown reference"] = resource.TestStep{Config: credential + inPlatform.integration(scope, ref), ExpectError: refused}
+			steps["platform, inline secret"] = resource.TestStep{Config: inPlatform.integration(scope, secret)}
 		}
 
 		for name, step := range steps {

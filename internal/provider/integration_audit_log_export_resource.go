@@ -112,7 +112,7 @@ func (r *integrationAuditLogExportResource) Schema(ctx context.Context, req reso
 				},
 			},
 			"scope_mrn": schema.StringAttribute{
-				MarkdownDescription: "Scope MRN for the integration. Use `//platform.api.mondoo.app` for platform-level exports. Conflicts with `org_id`.",
+				MarkdownDescription: "Scope MRN for the integration. Use `//platform.api.mondoo.app` for platform-level exports, which can't use `credential_mrn`. Conflicts with `org_id`.",
 				Optional:            true,
 				PlanModifiers: []planmodifier.String{
 					stringplanmodifier.RequiresReplace(),

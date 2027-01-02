@@ -58,7 +58,7 @@ output "mondoo_wif_subject" {
 
 ### Optional
 
-- `credential_mrn` (String) MRN of the stored credential to authenticate with: the `mrn` of a `mondoo_credential_gcp_service_account`. It has to belong to the same organization or space as the integration. Set either this or `credentials`.
+- `credential_mrn` (String) MRN of the stored credential to authenticate with: the `mrn` of a `mondoo_credential_gcp_service_account`. It has to belong to exactly the same organization or space as the integration: a credential of the organization doesn't work for an integration in one of its spaces. Set either this or `credentials`.
 - `credentials` (Attributes) Inline credentials for SCC. Provide either a service account `private_key` or a `wif` block for workload identity federation. Set either this or `credential_mrn`. (see [below for nested schema](#nestedatt--credentials))
 - `scope_mrn` (String) The MRN of the organization or space the export belongs to. Defaults to the provider space.
 

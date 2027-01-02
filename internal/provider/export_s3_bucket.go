@@ -100,7 +100,7 @@ func (r *S3BucketExportResource) Schema(ctx context.Context, req resource.Schema
 				},
 			},
 			"scope_mrn": schema.StringAttribute{
-				MarkdownDescription: "The MRN of the scope (space, organization, or platform) for the export integration.",
+				MarkdownDescription: "The MRN of the scope (space, organization, or platform) for the export integration. An export of the platform can't use `credential_mrn`.",
 				Optional:            true,
 				Computed:            true,
 				PlanModifiers: []planmodifier.String{

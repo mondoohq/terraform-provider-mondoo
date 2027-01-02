@@ -285,6 +285,11 @@ func (c integrationCredential) validate(ctx context.Context, config attributeGet
 		diags.AddAttributeError(path.Root("credential_mrn"), "Conflicting Credentials", fmt.Sprintf("Set either `%s` or `%s`, not both.", known[0], known[1]))
 	}
 
+	if counts(ref) && scopeAttribute(ctx, config, "scope_mrn").ValueString() == platformMrn {
+		diags.AddAttributeError(path.Root("credential_mrn"), "No Stored Credentials at Platform Scope",
+			fmt.Sprintf("A stored credential belongs to an organization or a space, so an integration of the platform can't use one. Set %s instead.", c.inlineNames()))
+	}
+
 	if !planning && ref.IsUnknown() {
 		return diags
 	}
@@ -429,19 +434,31 @@ func (c integrationCredential) refusal(ctx context.Context, client *ExtendedGqlC
 // plannedScope returns the MRN of the organization or space that the integration
 // is planned in, or an empty string if that isn't known yet.
 func plannedScope(ctx context.Context, client *ExtendedGqlClient, req resource.ModifyPlanRequest) string {
-	var orgID, spaceID, configuredSpaceID types.String
-	diags := req.Plan.GetAttribute(ctx, path.Root("org_id"), &orgID)
-	diags.Append(req.Plan.GetAttribute(ctx, path.Root("space_id"), &spaceID)...)
-	diags.Append(req.Config.GetAttribute(ctx, path.Root("space_id"), &configuredSpaceID)...)
-	// Without a configured space, an unknown space_id is the provider space.
-	if diags.HasError() || orgID.IsUnknown() || configuredSpaceID.IsUnknown() {
-		return ""
+	// What is unknown only in the plan isn't configured, and becomes the provider
+	// space.
+	for _, name := range []string{"scope_mrn", "org_id", "space_id"} {
+		if scopeAttribute(ctx, req.Config, name).IsUnknown() {
+			return ""
+		}
 	}
-	scope, _, err := integrationScopeMrn(client, orgID, spaceID)
+	if mrn := scopeAttribute(ctx, req.Plan, "scope_mrn").ValueString(); mrn != "" {
+		return mrn
+	}
+	scope, _, err := integrationScopeMrn(client, scopeAttribute(ctx, req.Plan, "org_id"), scopeAttribute(ctx, req.Plan, "space_id"))
 	if err != nil {
 		return ""
 	}
 	return scope
+}
+
+// scopeAttribute returns an attribute that sets the scope of an integration.
+// No integration has all of them: one that it doesn't have is null.
+func scopeAttribute(ctx context.Context, from attributeGetter, name string) types.String {
+	var value types.String
+	if diags := from.GetAttribute(ctx, path.Root(name), &value); diags.HasError() {
+		return types.StringNull()
+	}
+	return value
 }
 
 func (c integrationCredential) withReplaceNote(detail string) string {

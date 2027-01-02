@@ -54,10 +54,10 @@ resource "mondoo_export_gcs_bucket" "example" {
 
 ### Optional
 
-- `credential_mrn` (String) MRN of the stored credential to authenticate with: the `mrn` of a `mondoo_credential_gcp_service_account`. It has to belong to the same organization or space as the integration. Set either this or `credentials`.
+- `credential_mrn` (String) MRN of the stored credential to authenticate with: the `mrn` of a `mondoo_credential_gcp_service_account`. It has to belong to exactly the same organization or space as the integration: a credential of the organization doesn't work for an integration in one of its spaces. Set either this or `credentials`.
 - `credentials` (Attributes) Inline credentials for the Google Cloud Storage bucket. Provide either a static service account `private_key` or a `wif` block for workload identity federation. Set either this or `credential_mrn`. (see [below for nested schema](#nestedatt--credentials))
 - `export_format` (String) Format of the export (JSONL or CSV), defaults to JSONL.
-- `scope_mrn` (String) The MRN of the scope (space, organization, or platform) for the export integration.
+- `scope_mrn` (String) The MRN of the scope (space, organization, or platform) for the export integration. An export of the platform can't use `credential_mrn`.
 - `space_id` (String, Deprecated) Mondoo space identifier. If there is no space ID, the provider space is used.
 
 ### Read-Only
