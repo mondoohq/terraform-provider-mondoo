@@ -8,9 +8,7 @@ import (
 	"fmt"
 	"regexp"
 
-	"github.com/hashicorp/terraform-plugin-framework-validators/resourcevalidator"
 	"github.com/hashicorp/terraform-plugin-framework-validators/stringvalidator"
-	"github.com/hashicorp/terraform-plugin-framework/path"
 	"github.com/hashicorp/terraform-plugin-framework/resource"
 	"github.com/hashicorp/terraform-plugin-framework/resource/schema"
 	"github.com/hashicorp/terraform-plugin-framework/resource/schema/planmodifier"
@@ -25,6 +23,7 @@ import (
 var _ resource.Resource = (*integrationAwsResource)(nil)
 var _ resource.ResourceWithImportState = (*integrationAwsResource)(nil)
 var _ resource.ResourceWithConfigValidators = (*integrationAwsResource)(nil)
+var _ resource.ResourceWithModifyPlan = (*integrationAwsResource)(nil)
 
 func NewIntegrationAwsResource() resource.Resource {
 	return &integrationAwsResource{}
@@ -45,7 +44,8 @@ type integrationAwsResourceModel struct {
 	WifSubject types.String `tfsdk:"wif_subject"`
 
 	// AWS credentials
-	Credential integrationAwsCredentialModel `tfsdk:"credentials"`
+	CredentialMrn types.String                   `tfsdk:"credential_mrn"`
+	Credential    *integrationAwsCredentialModel `tfsdk:"credentials"`
 }
 
 type integrationAwsCredentialModel struct {
@@ -70,7 +70,10 @@ type awsWifCredentialModel struct {
 }
 
 func (m integrationAwsResourceModel) GetConfigurationOptions() *mondoov1.HostedAwsConfigurationOptionsInput {
-	opts := &mondoov1.HostedAwsConfigurationOptionsInput{}
+	opts := &mondoov1.HostedAwsConfigurationOptionsInput{CredentialMrn: OptionalString(m.CredentialMrn)}
+	if m.Credential == nil {
+		return opts
+	}
 
 	if m.Credential.Key != nil {
 		opts.KeyCredential = &mondoov1.AWSSecretKeyCredential{
@@ -102,7 +105,7 @@ func (r *integrationAwsResource) Metadata(ctx context.Context, req resource.Meta
 
 func (r *integrationAwsResource) Schema(ctx context.Context, req resource.SchemaRequest, resp *resource.SchemaResponse) {
 	resp.Schema = schema.Schema{
-		MarkdownDescription: `Continuously scan AWS accounts for misconfigurations and vulnerabilities.` + " " + orgScopedIntegrationDescription,
+		MarkdownDescription: `Continuously scan AWS accounts for misconfigurations and vulnerabilities.` + " " + orgScopedIntegrationDescription + integrationAwsCredential.description(),
 		Attributes: map[string]schema.Attribute{
 			"org_id":   integrationOrgIDAttribute(),
 			"space_id": integrationSpaceIDAttribute(),
@@ -127,9 +130,10 @@ func (r *integrationAwsResource) Schema(ctx context.Context, req resource.Schema
 					stringplanmodifier.UseStateForUnknown(),
 				},
 			},
+			"credential_mrn": integrationAwsCredential.attribute(),
 			"credentials": schema.SingleNestedAttribute{
-				MarkdownDescription: "Credentials for the AWS integration. Exactly one of `role`, `key`, or `wif` must be configured.",
-				Required:            true,
+				MarkdownDescription: "Credentials for the AWS integration. Exactly one of `role`, `key`, or `wif` must be configured. Set either this or `credential_mrn`.",
+				Optional:            true,
 				Attributes: map[string]schema.Attribute{
 					"role": schema.SingleNestedAttribute{
 						MarkdownDescription: "IAM role credentials. Mutually exclusive with `key` and `wif`.",
@@ -191,14 +195,12 @@ func (r *integrationAwsResource) Schema(ctx context.Context, req resource.Schema
 	}
 }
 
-func (r *integrationAwsResource) ConfigValidators(ctx context.Context) []resource.ConfigValidator {
-	return []resource.ConfigValidator{
-		resourcevalidator.ExactlyOneOf(
-			path.MatchRoot("credentials").AtName("role"),
-			path.MatchRoot("credentials").AtName("key"),
-			path.MatchRoot("credentials").AtName("wif"),
-		),
-	}
+func (r *integrationAwsResource) ConfigValidators(_ context.Context) []resource.ConfigValidator {
+	return []resource.ConfigValidator{integrationAwsCredential}
+}
+
+func (r *integrationAwsResource) ModifyPlan(ctx context.Context, req resource.ModifyPlanRequest, resp *resource.ModifyPlanResponse) {
+	integrationAwsCredential.modifyPlan(ctx, r.client, req, resp)
 }
 
 func (r *integrationAwsResource) Configure(ctx context.Context, req resource.ConfigureRequest, resp *resource.ConfigureResponse) {
@@ -293,7 +295,7 @@ func (r *integrationAwsResource) Read(ctx context.Context, req resource.ReadRequ
 	}
 	opts := integration.ConfigurationOptions.HostedAwsConfigurationOptions
 	data.WifSubject = types.StringValue(opts.WifSubject)
-	if data.Credential.Wif != nil {
+	if data.Credential != nil && data.Credential.Wif != nil {
 		data.Credential.Wif.Audience = types.StringValue(opts.WifAudience)
 		data.Credential.Wif.RoleArn = types.StringValue(opts.WifRoleArn)
 	}
@@ -367,6 +369,7 @@ func (r *integrationAwsResource) ImportState(ctx context.Context, req resource.I
 		Mrn:        types.StringValue(integration.Mrn),
 		Name:       types.StringValue(integration.Name),
 		WifSubject: types.StringValue(opts.WifSubject),
+		Credential: &integrationAwsCredentialModel{},
 	}
 
 	switch {

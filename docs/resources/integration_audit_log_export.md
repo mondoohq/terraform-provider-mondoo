@@ -4,11 +4,17 @@ page_title: "mondoo_integration_audit_log_export Resource - terraform-provider-m
 subcategory: ""
 description: |-
   Export Mondoo audit logs to a GCS bucket in OCSF format for ingestion by third-party SIEM systems.
+  We recommend a stored credential (credential_mrn) over an inline secret (service_account_json): several integrations can share it, and you can change it in one place.
+  Moving an existing integration from service_account_json to credential_mrn updates it in place if Mondoo already keeps the inline secret as a stored credential, which is the case for newer integrations. Otherwise it replaces the integration. The plan shows which. After an update in place, the credential that Mondoo made from the inline secret is still there, but unused. Moving from wif_audience to credential_mrn always replaces the integration. To go back from credential_mrn to service_account_json or wif_audience, you have to recreate the integration, for example with terraform taint.
 ---
 
 # mondoo_integration_audit_log_export (Resource)
 
 Export Mondoo audit logs to a GCS bucket in OCSF format for ingestion by third-party SIEM systems.
+
+We recommend a stored credential (`credential_mrn`) over an inline secret (`service_account_json`): several integrations can share it, and you can change it in one place.
+
+Moving an existing integration from `service_account_json` to `credential_mrn` updates it in place if Mondoo already keeps the inline secret as a stored credential, which is the case for newer integrations. Otherwise it replaces the integration. The plan shows which. After an update in place, the credential that Mondoo made from the inline secret is still there, but unused. Moving from `wif_audience` to `credential_mrn` always replaces the integration. To go back from `credential_mrn` to `service_account_json` or `wif_audience`, you have to recreate the integration, for example with `terraform taint`.
 
 ## Example Usage
 
@@ -101,10 +107,11 @@ output "integration_mrn" {
 
 ### Optional
 
+- `credential_mrn` (String) MRN of the stored credential to authenticate with: the `mrn` of a `mondoo_credential_gcp_service_account`. It has to belong to exactly the same organization or space as the integration: a credential of the organization doesn't work for an integration in one of its spaces. Set either this, `service_account_json` or `wif_audience`.
 - `include_historical` (Boolean) Whether to include historical audit logs on first export. Default false.
 - `org_id` (String) Mondoo organization identifier. Use this for org-scoped integrations. Conflicts with `scope_mrn`.
-- `scope_mrn` (String) Scope MRN for the integration. Use `//platform.api.mondoo.app` for platform-level exports. Conflicts with `org_id`.
-- `service_account_json` (String, Sensitive) GCS service account JSON credentials. Either this or WIF credentials must be provided.
+- `scope_mrn` (String) Scope MRN for the integration. Use `//platform.api.mondoo.app` for platform-level exports, which can't use `credential_mrn`. Conflicts with `org_id`.
+- `service_account_json` (String, Sensitive) GCS service account JSON credentials. Mutually exclusive with `credential_mrn` and the WIF credentials.
 - `wif_audience` (String) WIF audience URL for GCP workload identity federation.
 - `wif_service_account_email` (String) GCP service account email for WIF service account impersonation.
 

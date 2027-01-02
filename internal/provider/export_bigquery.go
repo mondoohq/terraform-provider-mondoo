@@ -7,7 +7,6 @@ import (
 	"context"
 	"fmt"
 
-	"github.com/hashicorp/terraform-plugin-framework-validators/resourcevalidator"
 	"github.com/hashicorp/terraform-plugin-framework-validators/stringvalidator"
 	"github.com/hashicorp/terraform-plugin-framework/path"
 	"github.com/hashicorp/terraform-plugin-framework/resource"
@@ -23,6 +22,7 @@ import (
 // Ensure provider defined types fully satisfy framework interfaces.
 var _ resource.Resource = &ExportBigQueryResource{}
 var _ resource.ResourceWithConfigValidators = &ExportBigQueryResource{}
+var _ resource.ResourceWithModifyPlan = &ExportBigQueryResource{}
 
 func NewMondooExportBigQueryResource() resource.Resource {
 	return &ExportBigQueryResource{}
@@ -45,6 +45,7 @@ type BigQueryExportResourceModel struct {
 	WifSubject types.String `tfsdk:"wif_subject"`
 
 	// credentials
+	CredentialMrn     types.String                      `tfsdk:"credential_mrn"`
 	ServiceAccountKey types.String                      `tfsdk:"service_account_key"`
 	Credentials       *exportBigQueryCredentialsWrapper `tfsdk:"credentials"`
 }
@@ -58,7 +59,8 @@ func (m BigQueryExportResourceModel) GetConfigurationOptions() *mondoov1.Bigquer
 		DatasetId: mondoov1.String(m.DatasetID.ValueString()),
 		// Send an explicit empty value when removed from configuration, so
 		// Terraform can clear a name previously stored on the integration.
-		KmsKeyName: mondoov1.NewStringPtr(mondoov1.String(m.KmsKeyName.ValueString())),
+		KmsKeyName:    mondoov1.NewStringPtr(mondoov1.String(m.KmsKeyName.ValueString())),
+		CredentialMrn: OptionalString(m.CredentialMrn),
 	}
 
 	if !m.ServiceAccountKey.IsNull() && !m.ServiceAccountKey.IsUnknown() {
@@ -81,17 +83,7 @@ func (r *ExportBigQueryResource) Metadata(ctx context.Context, req resource.Meta
 
 func (r *ExportBigQueryResource) Schema(ctx context.Context, req resource.SchemaRequest, resp *resource.SchemaResponse) {
 	resp.Schema = schema.Schema{
-		MarkdownDescription: `Export data to Google BigQuery.
-			## Example Usage
-			` + "```hcl" + `
-			resource "mondoo_export_bigquery" "example" {
-				name                = "enterprise-demo-BigQuery"
-				scope_mrn           = "//captain.api.mondoo.app/spaces/your-space-id"
-				dataset_id          = "project-id.dataset_id"
-				service_account_key = file("service-account.json")
-			}
-			` + "```" + `
-		`,
+		MarkdownDescription: "Export data to Google BigQuery." + exportBigQueryCredential.description(),
 		Attributes: map[string]schema.Attribute{
 			"space_id": schema.StringAttribute{
 				MarkdownDescription: "Mondoo space identifier. If there is no space ID, the provider space is used.",
@@ -106,7 +98,7 @@ func (r *ExportBigQueryResource) Schema(ctx context.Context, req resource.Schema
 				},
 			},
 			"scope_mrn": schema.StringAttribute{
-				MarkdownDescription: "The MRN of the scope (space, organization, or platform) for the export integration.",
+				MarkdownDescription: "The MRN of the scope (space, organization, or platform) for the export integration. An export of the platform can't use `credential_mrn`.",
 				Optional:            true,
 				Computed:            true,
 				PlanModifiers: []planmodifier.String{
@@ -143,8 +135,9 @@ func (r *ExportBigQueryResource) Schema(ctx context.Context, req resource.Schema
 				Optional:            true,
 				Validators:          []validator.String{stringvalidator.LengthAtLeast(1)},
 			},
+			"credential_mrn": exportBigQueryCredential.attribute(),
 			"service_account_key": schema.StringAttribute{
-				MarkdownDescription: "Google service account JSON key content. Mutually exclusive with `credentials.wif`.",
+				MarkdownDescription: "Google service account JSON key content. Mutually exclusive with `credential_mrn` and `credentials.wif`.",
 				Optional:            true,
 				Sensitive:           true,
 			},
@@ -153,7 +146,7 @@ func (r *ExportBigQueryResource) Schema(ctx context.Context, req resource.Schema
 				Optional:            true,
 				Attributes: map[string]schema.Attribute{
 					"wif": schema.SingleNestedAttribute{
-						MarkdownDescription: "Workload identity federation configuration. Mutually exclusive with `service_account_key`.",
+						MarkdownDescription: "Workload identity federation configuration. Mutually exclusive with `credential_mrn` and `service_account_key`.",
 						Optional:            true,
 						Attributes: map[string]schema.Attribute{
 							"audience": schema.StringAttribute{
@@ -179,13 +172,12 @@ func (r *ExportBigQueryResource) Schema(ctx context.Context, req resource.Schema
 	}
 }
 
-func (r *ExportBigQueryResource) ConfigValidators(ctx context.Context) []resource.ConfigValidator {
-	return []resource.ConfigValidator{
-		resourcevalidator.ExactlyOneOf(
-			path.MatchRoot("service_account_key"),
-			path.MatchRoot("credentials").AtName("wif"),
-		),
-	}
+func (r *ExportBigQueryResource) ConfigValidators(_ context.Context) []resource.ConfigValidator {
+	return []resource.ConfigValidator{exportBigQueryCredential}
+}
+
+func (r *ExportBigQueryResource) ModifyPlan(ctx context.Context, req resource.ModifyPlanRequest, resp *resource.ModifyPlanResponse) {
+	exportBigQueryCredential.modifyPlan(ctx, r.client, req, resp)
 }
 
 func (r *ExportBigQueryResource) Configure(ctx context.Context, req resource.ConfigureRequest, resp *resource.ConfigureResponse) {

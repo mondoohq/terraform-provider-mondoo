@@ -11,6 +11,7 @@ import (
 	"net/http"
 	"regexp"
 	"strings"
+	"sync"
 
 	"github.com/hashicorp/terraform-plugin-framework/resource"
 	"github.com/hashicorp/terraform-plugin-framework/types"
@@ -47,6 +48,11 @@ type ExtendedGqlClient struct {
 	// carry the same credentials and endpoint as the embedded client.
 	httpClient *http.Client
 	endpoint   string
+
+	// createdCredentials has the MRNs of the credentials that this client created.
+	// Terraform configures a new client to apply a plan, so a resource that is
+	// planned with one of them is planned again, in the middle of the apply.
+	createdCredentials sync.Map
 }
 
 // Space returns the space configured into the extended GraphQL client.
@@ -1191,7 +1197,25 @@ type SentinelOneConfigurationOptions struct {
 type Integration struct {
 	Mrn                  string
 	Name                 string
+	Credentials          []IntegrationCredential
 	ConfigurationOptions ClientIntegrationConfigurationOptions `graphql:"configurationOptions"`
+}
+
+// IntegrationCredential is a stored credential that an integration uses.
+type IntegrationCredential struct {
+	Purpose string
+	Mrn     string
+}
+
+// CredentialMrn returns the stored credential that the integration
+// authenticates with, or "" if it stores its own secret or needs none.
+func (i Integration) CredentialMrn() string {
+	for _, c := range i.Credentials {
+		if c.Purpose == "default" {
+			return c.Mrn
+		}
+	}
+	return ""
 }
 
 // SpaceID returns the space where the integration is configured (using the integration MRN).

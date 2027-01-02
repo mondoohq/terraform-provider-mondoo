@@ -37,7 +37,7 @@ func TestIntegrationAwsGetConfigurationOptions_Role(t *testing.T) {
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			m := integrationAwsResourceModel{
-				Credential: integrationAwsCredentialModel{
+				Credential: &integrationAwsCredentialModel{
 					Role: &roleCredentialModel{
 						RoleArn:    types.StringValue(testAwsRoleArn),
 						ExternalId: tc.externalID,

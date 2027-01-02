@@ -10,7 +10,7 @@ terraform {
     }
     mondoo = {
       source  = "mondoohq/mondoo"
-      version = ">= 0.19"
+      version = ">= 0.60"
     }
     tls = {
       source  = "hashicorp/tls"

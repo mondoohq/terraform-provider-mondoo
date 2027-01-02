@@ -3,19 +3,26 @@ variable "mondoo_org_id" {
   type        = string
 }
 
-variable "aws_access_key" {
+variable "access_key_id" {
   description = "AWS access key ID allowed to call securityhub:BatchImportFindings"
   type        = string
-  sensitive   = true
 }
 
-variable "aws_secret_key" {
+variable "secret_access_key" {
   description = "AWS secret access key"
   type        = string
   sensitive   = true
 }
 
 provider "mondoo" {}
+
+# Store the AWS access key in the organization, where the export is
+resource "mondoo_credential_aws" "example" {
+  org_id            = var.mondoo_org_id
+  name              = "AWS access key"
+  access_key_id     = var.access_key_id
+  secret_access_key = var.secret_access_key
+}
 
 # Export the findings of every space in the organization to one Security Hub,
 # once a day.
@@ -25,9 +32,5 @@ resource "mondoo_export_aws_security_hub" "org" {
   region         = "us-east-1"
   aws_account_id = "123456789012"
   product_arn    = "arn:aws:securityhub:us-east-1:123456789012:product/123456789012/default"
-
-  credentials = {
-    access_key = var.aws_access_key
-    secret_key = var.aws_secret_key
-  }
+  credential_mrn = mondoo_credential_aws.example.mrn
 }

@@ -23,6 +23,8 @@ import (
 // Ensure provider defined types fully satisfy framework interfaces.
 var _ resource.Resource = (*integrationMsDefenderResource)(nil)
 var _ resource.ResourceWithImportState = (*integrationMsDefenderResource)(nil)
+var _ resource.ResourceWithConfigValidators = (*integrationMsDefenderResource)(nil)
+var _ resource.ResourceWithModifyPlan = (*integrationMsDefenderResource)(nil)
 
 func NewIntegrationMsDefenderResource() resource.Resource {
 	return &integrationMsDefenderResource{}
@@ -46,7 +48,8 @@ type integrationMsDefenderResourceModel struct {
 	SubscriptionDenyList  types.List   `tfsdk:"subscription_deny_list"`
 
 	// credentials
-	Credential integrationMsDefenderCredentialModel `tfsdk:"credentials"`
+	CredentialMrn types.String                          `tfsdk:"credential_mrn"`
+	Credential    *integrationMsDefenderCredentialModel `tfsdk:"credentials"`
 }
 
 type integrationMsDefenderCredentialModel struct {
@@ -55,9 +58,12 @@ type integrationMsDefenderCredentialModel struct {
 
 func (m integrationMsDefenderResourceModel) GetConfigurationOptions() *mondoov1.MicrosoftDefenderConfigurationOptionsInput {
 	opts := &mondoov1.MicrosoftDefenderConfigurationOptionsInput{
-		TenantId:    mondoov1.String(m.TenantId.ValueString()),
-		ClientId:    mondoov1.String(m.ClientId.ValueString()),
-		Certificate: mondoov1.NewStringPtr(mondoov1.String(m.Credential.PEMFile.ValueString())),
+		TenantId:      mondoov1.String(m.TenantId.ValueString()),
+		ClientId:      mondoov1.String(m.ClientId.ValueString()),
+		CredentialMrn: OptionalString(m.CredentialMrn),
+	}
+	if m.Credential != nil {
+		opts.Certificate = mondoov1.NewStringPtr(mondoov1.String(m.Credential.PEMFile.ValueString()))
 	}
 
 	ctx := context.Background()
@@ -81,7 +87,7 @@ func (r *integrationMsDefenderResource) Metadata(ctx context.Context, req resour
 
 func (r *integrationMsDefenderResource) Schema(ctx context.Context, req resource.SchemaRequest, resp *resource.SchemaResponse) {
 	resp.Schema = schema.Schema{
-		MarkdownDescription: "Microsoft Defender for Cloud integration." + " " + orgScopedIntegrationDescription,
+		MarkdownDescription: "Microsoft Defender for Cloud integration." + " " + orgScopedIntegrationDescription + integrationMsDefenderCredential.description(),
 		Attributes: map[string]schema.Attribute{
 			"org_id":   integrationOrgIDAttribute(),
 			"space_id": integrationSpaceIDAttribute(),
@@ -100,12 +106,12 @@ func (r *integrationMsDefenderResource) Schema(ctx context.Context, req resource
 				},
 			},
 			"client_id": schema.StringAttribute{
-				MarkdownDescription: "Azure client ID.",
-				Required:            true,
+				MarkdownDescription: "Azure client ID. Required unless `credential_mrn` is set.",
+				Optional:            true,
 			},
 			"tenant_id": schema.StringAttribute{
-				MarkdownDescription: "Azure tenant ID.",
-				Required:            true,
+				MarkdownDescription: "Azure tenant ID. Required unless `credential_mrn` is set.",
+				Optional:            true,
 			},
 			"subscription_allow_list": schema.ListAttribute{
 				MarkdownDescription: "List of Azure subscriptions from which to import Defender data.",
@@ -129,8 +135,10 @@ func (r *integrationMsDefenderResource) Schema(ctx context.Context, req resource
 					}...),
 				},
 			},
+			"credential_mrn": integrationMsDefenderCredential.attribute(),
 			"credentials": schema.SingleNestedAttribute{
-				Required: true,
+				MarkdownDescription: "Inline secret. Set either this or `credential_mrn`.",
+				Optional:            true,
 				Attributes: map[string]schema.Attribute{
 					"pem_file": schema.StringAttribute{
 						MarkdownDescription: "PEM file for Azure integration.",
@@ -141,6 +149,14 @@ func (r *integrationMsDefenderResource) Schema(ctx context.Context, req resource
 			},
 		},
 	}
+}
+
+func (r *integrationMsDefenderResource) ConfigValidators(_ context.Context) []resource.ConfigValidator {
+	return []resource.ConfigValidator{integrationMsDefenderCredential}
+}
+
+func (r *integrationMsDefenderResource) ModifyPlan(ctx context.Context, req resource.ModifyPlanRequest, resp *resource.ModifyPlanResponse) {
+	integrationMsDefenderCredential.modifyPlan(ctx, r.client, req, resp)
 }
 
 func (r *integrationMsDefenderResource) Configure(ctx context.Context, req resource.ConfigureRequest, resp *resource.ConfigureResponse) {
@@ -303,7 +319,7 @@ func (r *integrationMsDefenderResource) ImportState(ctx context.Context, req res
 		TenantId:              types.StringValue(integration.ConfigurationOptions.MicrosoftDefenderConfigurationOptions.TenantId),
 		SubscriptionAllowList: allowList,
 		SubscriptionDenyList:  denyList,
-		Credential: integrationMsDefenderCredentialModel{
+		Credential: &integrationMsDefenderCredentialModel{
 			PEMFile: types.StringPointerValue(nil),
 		},
 	}

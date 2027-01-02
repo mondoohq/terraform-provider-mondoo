@@ -8,12 +8,20 @@ provider "mondoo" {
   space = "hungry-poet-123456"
 }
 
-# Set up the GitLab integration
-resource "mondoo_integration_gitlab" "gitlab_integration" {
-  name = "GitLab Integration"
+# Store the GitLab token in Mondoo
+resource "mondoo_credential_gitlab_token" "example" {
+  name  = "GitLab token"
+  token = var.gitlab_token
 
   # base_url = "https://my-self-hosted-gitlab.com"
-  # group    = "my-group"
+}
+
+# Set up the GitLab integration
+resource "mondoo_integration_gitlab" "gitlab_integration" {
+  name           = "GitLab Integration"
+  credential_mrn = mondoo_credential_gitlab_token.example.mrn
+
+  # group = "my-group"
 
   # configure discovery options
   discovery = {
@@ -21,9 +29,5 @@ resource "mondoo_integration_gitlab" "gitlab_integration" {
     projects      = true
     terraform     = true
     k8s_manifests = true
-  }
-
-  credentials = {
-    token = var.gitlab_token
   }
 }

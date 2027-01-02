@@ -22,15 +22,20 @@ variable "client_secret" {
 
 provider "mondoo" {}
 
+# The credential has to belong to the organization, too
+resource "mondoo_credential_entra_client_secret" "org" {
+  org_id        = "your-org-1234567"
+  name          = "Intune client secret"
+  tenant_id     = var.tenant_id
+  client_id     = var.client_id
+  client_secret = var.client_secret
+}
+
 resource "mondoo_integration_ms_intune" "org" {
   org_id         = "your-org-1234567"
   name           = "Intune"
-  tenant_id      = var.tenant_id
-  client_id      = var.client_id
+  credential_mrn = mondoo_credential_entra_client_secret.org.mrn
   import_devices = true
-  credentials = {
-    client_secret = var.client_secret
-  }
 }
 
 # Route the integration's devices into a space

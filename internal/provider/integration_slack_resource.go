@@ -22,6 +22,8 @@ import (
 // Ensure provider defined types fully satisfy framework interfaces.
 var _ resource.Resource = (*integrationSlackResource)(nil)
 var _ resource.ResourceWithImportState = (*integrationSlackResource)(nil)
+var _ resource.ResourceWithConfigValidators = (*integrationSlackResource)(nil)
+var _ resource.ResourceWithModifyPlan = (*integrationSlackResource)(nil)
 
 func NewIntegrationSlackResource() resource.Resource {
 	return &integrationSlackResource{}
@@ -41,7 +43,15 @@ type integrationSlackResourceModel struct {
 	Name types.String `tfsdk:"name"`
 
 	// credentials
-	SlackToken types.String `tfsdk:"slack_token"`
+	CredentialMrn types.String `tfsdk:"credential_mrn"`
+	SlackToken    types.String `tfsdk:"slack_token"`
+}
+
+func (m integrationSlackResourceModel) GetConfigurationOptions() *mondoov1.SlackConfigurationOptionsInput {
+	return &mondoov1.SlackConfigurationOptionsInput{
+		CredentialMrn: OptionalString(m.CredentialMrn),
+		SlackToken:    OptionalString(m.SlackToken),
+	}
 }
 
 func (r *integrationSlackResource) Metadata(ctx context.Context, req resource.MetadataRequest, resp *resource.MetadataResponse) {
@@ -50,7 +60,7 @@ func (r *integrationSlackResource) Metadata(ctx context.Context, req resource.Me
 
 func (r *integrationSlackResource) Schema(ctx context.Context, req resource.SchemaRequest, resp *resource.SchemaResponse) {
 	resp.Schema = schema.Schema{
-		MarkdownDescription: "Continuously scan your Slack teams for security misconfigurations." + " " + orgScopedIntegrationDescription,
+		MarkdownDescription: "Continuously scan your Slack teams for security misconfigurations." + " " + orgScopedIntegrationDescription + integrationSlackCredential.description(),
 		Attributes: map[string]schema.Attribute{
 			"org_id":   integrationOrgIDAttribute(),
 			"space_id": integrationSpaceIDAttribute(),
@@ -68,10 +78,11 @@ func (r *integrationSlackResource) Schema(ctx context.Context, req resource.Sche
 					stringvalidator.LengthAtMost(250),
 				},
 			},
+			"credential_mrn": integrationSlackCredential.attribute(),
 			"slack_token": schema.StringAttribute{
-				Required:    true,
-				Sensitive:   true,
-				Description: "The Slack token to authenticate with the Slack API.",
+				Optional:            true,
+				Sensitive:           true,
+				MarkdownDescription: "The Slack token to authenticate with the Slack API. Set either this or `credential_mrn`.",
 				Validators: []validator.String{
 					stringvalidator.RegexMatches(
 						regexp.MustCompile(`^xox[baprs](-[0-9a-zA-Z]{10,48})+$`),
@@ -81,6 +92,14 @@ func (r *integrationSlackResource) Schema(ctx context.Context, req resource.Sche
 			},
 		},
 	}
+}
+
+func (r *integrationSlackResource) ConfigValidators(_ context.Context) []resource.ConfigValidator {
+	return []resource.ConfigValidator{integrationSlackCredential}
+}
+
+func (r *integrationSlackResource) ModifyPlan(ctx context.Context, req resource.ModifyPlanRequest, resp *resource.ModifyPlanResponse) {
+	integrationSlackCredential.modifyPlan(ctx, r.client, req, resp)
 }
 
 func (r *integrationSlackResource) Configure(ctx context.Context, req resource.ConfigureRequest, resp *resource.ConfigureResponse) {
@@ -128,9 +147,7 @@ func (r *integrationSlackResource) Create(ctx context.Context, req resource.Crea
 		data.Name.ValueString(),
 		mondoov1.ClientIntegrationTypeHostedSlack,
 		mondoov1.ClientIntegrationConfigurationInput{
-			SlackConfigurationOptions: &mondoov1.SlackConfigurationOptionsInput{
-				SlackToken: mondoov1.NewStringPtr(mondoov1.String(data.SlackToken.ValueString())),
-			},
+			SlackConfigurationOptions: data.GetConfigurationOptions(),
 		})
 	if err != nil {
 		resp.Diagnostics.
@@ -188,9 +205,7 @@ func (r *integrationSlackResource) Update(ctx context.Context, req resource.Upda
 
 	// Do GraphQL request to API to update the resource.
 	opts := mondoov1.ClientIntegrationConfigurationInput{
-		SlackConfigurationOptions: &mondoov1.SlackConfigurationOptionsInput{
-			SlackToken: mondoov1.NewStringPtr(mondoov1.String(data.SlackToken.ValueString())),
-		},
+		SlackConfigurationOptions: data.GetConfigurationOptions(),
 	}
 
 	// Do GraphQL request to API to update the resource.

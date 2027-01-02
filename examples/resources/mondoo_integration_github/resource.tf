@@ -8,10 +8,17 @@ provider "mondoo" {
   space = "hungry-poet-123456"
 }
 
+# Store the GitHub token in Mondoo
+resource "mondoo_credential_github_pat" "example" {
+  name  = "GitHub token"
+  token = var.github_token
+}
+
 # Set up the GitHub integration
 resource "mondoo_integration_github" "gh_integration" {
-  name  = "GitHub Integration"
-  owner = "lunalectric"
+  name           = "GitHub Integration"
+  owner          = "lunalectric"
+  credential_mrn = mondoo_credential_github_pat.example.mrn
 
   # define a repository if you want to restrict scanning to a single repository
   # repository  = "repo1"
@@ -35,8 +42,4 @@ resource "mondoo_integration_github" "gh_integration" {
   # A new token is applied in place. Changing force_replace instead creates a
   # new integration, where scans that are not set here are off.
   # force_replace = true
-
-  credentials = {
-    token = var.github_token
-  }
 }

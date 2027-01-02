@@ -14,14 +14,15 @@ provider "mondoo" {
   space = "hungry-poet-123456"
 }
 
+# Store the AWS access key in Mondoo
+resource "mondoo_credential_aws" "example" {
+  name              = "AWS access key"
+  access_key_id     = var.aws_access_key
+  secret_access_key = var.aws_secret_key
+}
+
 # Set up the AWS integration
 resource "mondoo_integration_aws" "name" {
-  name = "AWS Integration"
-
-  credentials = {
-    key = {
-      access_key = var.aws_access_key
-      secret_key = var.aws_secret_key
-    }
-  }
+  name           = "AWS Integration"
+  credential_mrn = mondoo_credential_aws.example.mrn
 }

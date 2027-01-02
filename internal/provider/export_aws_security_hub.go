@@ -18,6 +18,8 @@ import (
 
 var _ resource.Resource = &ExportAwsSecurityHubResource{}
 var _ resource.ResourceWithImportState = &ExportAwsSecurityHubResource{}
+var _ resource.ResourceWithConfigValidators = &ExportAwsSecurityHubResource{}
+var _ resource.ResourceWithModifyPlan = &ExportAwsSecurityHubResource{}
 
 func NewExportAwsSecurityHubResource() resource.Resource {
 	return &ExportAwsSecurityHubResource{}
@@ -36,7 +38,8 @@ type ExportAwsSecurityHubResourceModel struct {
 	AwsAccountID types.String `tfsdk:"aws_account_id"`
 	ProductArn   types.String `tfsdk:"product_arn"`
 
-	Credentials exportAwsSecurityHubCredentialModel `tfsdk:"credentials"`
+	CredentialMrn types.String                         `tfsdk:"credential_mrn"`
+	Credentials   *exportAwsSecurityHubCredentialModel `tfsdk:"credentials"`
 }
 
 type exportAwsSecurityHubCredentialModel struct {
@@ -46,15 +49,14 @@ type exportAwsSecurityHubCredentialModel struct {
 
 func (m ExportAwsSecurityHubResourceModel) GetConfigurationOptions() *mondoov1.AwsSecurityHubExportConfigurationOptionsInput {
 	opts := &mondoov1.AwsSecurityHubExportConfigurationOptionsInput{
-		Region:       mondoov1.String(m.Region.ValueString()),
-		AwsAccountId: mondoov1.String(m.AwsAccountID.ValueString()),
-		ProductArn:   mondoov1.String(m.ProductArn.ValueString()),
+		Region:        mondoov1.String(m.Region.ValueString()),
+		AwsAccountId:  mondoov1.String(m.AwsAccountID.ValueString()),
+		ProductArn:    mondoov1.String(m.ProductArn.ValueString()),
+		CredentialMrn: OptionalString(m.CredentialMrn),
 	}
-	if key := m.Credentials.AccessKey.ValueString(); key != "" {
-		opts.AccessKey = mondoov1.NewStringPtr(mondoov1.String(key))
-	}
-	if secret := m.Credentials.SecretKey.ValueString(); secret != "" {
-		opts.SecretAccessKey = mondoov1.NewStringPtr(mondoov1.String(secret))
+	if m.Credentials != nil {
+		opts.AccessKey = OptionalString(m.Credentials.AccessKey)
+		opts.SecretAccessKey = OptionalString(m.Credentials.SecretKey)
 	}
 	return opts
 }
@@ -78,7 +80,7 @@ func (r *ExportAwsSecurityHubResource) Metadata(ctx context.Context, req resourc
 
 func (r *ExportAwsSecurityHubResource) Schema(ctx context.Context, req resource.SchemaRequest, resp *resource.SchemaResponse) {
 	resp.Schema = schema.Schema{
-		MarkdownDescription: "Export vulnerability findings to AWS Security Hub. At organization scope the export sends the findings of every space in the organization to one Security Hub, once a day. At space scope it sends that space's findings when you run it.",
+		MarkdownDescription: "Export vulnerability findings to AWS Security Hub. At organization scope the export sends the findings of every space in the organization to one Security Hub, once a day. At space scope it sends that space's findings when you run it." + exportAwsSecurityHubCredential.description(),
 		Attributes: map[string]schema.Attribute{
 			"scope_mrn": schema.StringAttribute{
 				MarkdownDescription: "The MRN of the organization or space the export belongs to. Defaults to the provider space.",
@@ -112,9 +114,10 @@ func (r *ExportAwsSecurityHubResource) Schema(ctx context.Context, req resource.
 				MarkdownDescription: "ARN of the Mondoo product subscription in Security Hub for that account and region.",
 				Required:            true,
 			},
+			"credential_mrn": exportAwsSecurityHubCredential.attribute(),
 			"credentials": schema.SingleNestedAttribute{
-				MarkdownDescription: "AWS access key pair that is allowed to call `securityhub:BatchImportFindings`.",
-				Required:            true,
+				MarkdownDescription: "Inline AWS access key pair that is allowed to call `securityhub:BatchImportFindings`. Set either this or `credential_mrn`.",
+				Optional:            true,
 				Attributes: map[string]schema.Attribute{
 					"access_key": schema.StringAttribute{
 						MarkdownDescription: "AWS access key ID.",
@@ -130,6 +133,14 @@ func (r *ExportAwsSecurityHubResource) Schema(ctx context.Context, req resource.
 			},
 		},
 	}
+}
+
+func (r *ExportAwsSecurityHubResource) ConfigValidators(_ context.Context) []resource.ConfigValidator {
+	return []resource.ConfigValidator{exportAwsSecurityHubCredential}
+}
+
+func (r *ExportAwsSecurityHubResource) ModifyPlan(ctx context.Context, req resource.ModifyPlanRequest, resp *resource.ModifyPlanResponse) {
+	exportAwsSecurityHubCredential.modifyPlan(ctx, r.client, req, resp)
 }
 
 func (r *ExportAwsSecurityHubResource) Configure(ctx context.Context, req resource.ConfigureRequest, resp *resource.ConfigureResponse) {
@@ -257,12 +268,6 @@ func (r *ExportAwsSecurityHubResource) ImportState(ctx context.Context, req reso
 		Region:       types.StringValue(opts.Region),
 		AwsAccountID: types.StringValue(opts.AwsAccountId),
 		ProductArn:   types.StringValue(opts.ProductArn),
-		// The API never returns the secret, and the key ID only on the
-		// inline-key path, so both are left for the configuration to supply.
-		Credentials: exportAwsSecurityHubCredentialModel{
-			AccessKey: types.StringNull(),
-			SecretKey: types.StringNull(),
-		},
 	}
 
 	resp.Diagnostics.Append(resp.State.Set(ctx, &model)...)

@@ -4,11 +4,17 @@ page_title: "mondoo_export_google_scc Resource - terraform-provider-mondoo"
 subcategory: ""
 description: |-
   Export vulnerability findings to Google Security Command Center (SCC). At organization scope the export sends the findings of every space in the organization to one SCC source, once a day. At space scope it sends that space's findings when you run it.
+  We recommend a stored credential (credential_mrn) over an inline secret (credentials.private_key): several integrations can share it, and you can change it in one place.
+  Moving an existing integration from credentials.private_key to credential_mrn updates it in place if Mondoo already keeps the inline secret as a stored credential, which is the case for newer integrations. Otherwise it replaces the integration. The plan shows which. After an update in place, the credential that Mondoo made from the inline secret is still there, but unused. Moving from credentials.wif to credential_mrn always replaces the integration. To go back from credential_mrn to credentials, you have to recreate the integration, for example with terraform taint.
 ---
 
 # mondoo_export_google_scc (Resource)
 
 Export vulnerability findings to Google Security Command Center (SCC). At organization scope the export sends the findings of every space in the organization to one SCC source, once a day. At space scope it sends that space's findings when you run it.
+
+We recommend a stored credential (`credential_mrn`) over an inline secret (`credentials.private_key`): several integrations can share it, and you can change it in one place.
+
+Moving an existing integration from `credentials.private_key` to `credential_mrn` updates it in place if Mondoo already keeps the inline secret as a stored credential, which is the case for newer integrations. Otherwise it replaces the integration. The plan shows which. After an update in place, the credential that Mondoo made from the inline secret is still there, but unused. Moving from `credentials.wif` to `credential_mrn` always replaces the integration. To go back from `credential_mrn` to `credentials`, you have to recreate the integration, for example with `terraform taint`.
 
 ## Example Usage
 
@@ -47,12 +53,13 @@ output "mondoo_wif_subject" {
 
 ### Required
 
-- `credentials` (Attributes) Credentials for SCC. Provide either a service account `private_key` or a `wif` block for workload identity federation. (see [below for nested schema](#nestedatt--credentials))
 - `name` (String) Name of the export integration.
 - `source_name` (String) SCC source to write findings under, such as `organizations/123/sources/456`.
 
 ### Optional
 
+- `credential_mrn` (String) MRN of the stored credential to authenticate with: the `mrn` of a `mondoo_credential_gcp_service_account`. It has to belong to exactly the same organization or space as the integration: a credential of the organization doesn't work for an integration in one of its spaces. Set either this or `credentials`.
+- `credentials` (Attributes) Inline credentials for SCC. Provide either a service account `private_key` or a `wif` block for workload identity federation. Set either this or `credential_mrn`. (see [below for nested schema](#nestedatt--credentials))
 - `scope_mrn` (String) The MRN of the organization or space the export belongs to. Defaults to the provider space.
 
 ### Read-Only
@@ -65,8 +72,8 @@ output "mondoo_wif_subject" {
 
 Optional:
 
-- `private_key` (String, Sensitive) Private key of the service account, in JSON format. Mutually exclusive with `wif`.
-- `wif` (Attributes) Workload identity federation configuration. Mutually exclusive with `private_key`. (see [below for nested schema](#nestedatt--credentials--wif))
+- `private_key` (String, Sensitive) Private key of the service account, in JSON format. Mutually exclusive with `credential_mrn` and `wif`.
+- `wif` (Attributes) Workload identity federation configuration. Mutually exclusive with `credential_mrn` and `private_key`. (see [below for nested schema](#nestedatt--credentials--wif))
 
 <a id="nestedatt--credentials--wif"></a>
 ### Nested Schema for `credentials.wif`

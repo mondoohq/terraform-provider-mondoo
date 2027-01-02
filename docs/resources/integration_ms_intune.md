@@ -4,11 +4,17 @@ page_title: "mondoo_integration_ms_intune Resource - terraform-provider-mondoo"
 subcategory: ""
 description: |-
   Continuously scan and remediate your Microsoft Intune managed devices. To learn more, read the Mondoo documentation https://mondoo.com/docs/platform/infra/saas/ms365/ms365-auto/. Create it in a Mondoo organization (org_id), whose asset routing rules place the assets into spaces, or in a space (space_id). In an organization, import_devices must be true.
+  We recommend a stored credential (credential_mrn) over an inline secret (credentials): several integrations can share it, and you can change it in one place.
+  Moving an existing integration from credentials to credential_mrn updates it in place if Mondoo already keeps the inline secret as a stored credential, which is the case for newer integrations. Otherwise it replaces the integration. The plan shows which. After an update in place, the credential that Mondoo made from the inline secret is still there, but unused. Switching between a mondoo_credential_entra_client_secret and a mondoo_credential_entra_certificate always replaces the integration. If the plan can't tell yet, because the same apply creates the credential, that apply fails, and the next one replaces the integration. To go back from credential_mrn to credentials, you have to recreate the integration, for example with terraform taint.
 ---
 
 # mondoo_integration_ms_intune (Resource)
 
 Continuously scan and remediate your Microsoft Intune managed devices. To learn more, read the [Mondoo documentation](https://mondoo.com/docs/platform/infra/saas/ms365/ms365-auto/). Create it in a Mondoo organization (`org_id`), whose asset routing rules place the assets into spaces, or in a space (`space_id`). In an organization, `import_devices` must be `true`.
+
+We recommend a stored credential (`credential_mrn`) over an inline secret (`credentials`): several integrations can share it, and you can change it in one place.
+
+Moving an existing integration from `credentials` to `credential_mrn` updates it in place if Mondoo already keeps the inline secret as a stored credential, which is the case for newer integrations. Otherwise it replaces the integration. The plan shows which. After an update in place, the credential that Mondoo made from the inline secret is still there, but unused. Switching between a `mondoo_credential_entra_client_secret` and a `mondoo_credential_entra_certificate` always replaces the integration. If the plan can't tell yet, because the same apply creates the credential, that apply fails, and the next one replaces the integration. To go back from `credential_mrn` to `credentials`, you have to recreate the integration, for example with `terraform taint`.
 
 ## Example Usage
 
@@ -33,13 +39,18 @@ provider "mondoo" {
   space = "hungry-poet-123456"
 }
 
+# Store the client secret in Mondoo
+resource "mondoo_credential_entra_client_secret" "example" {
+  name          = "Intune client secret"
+  tenant_id     = var.tenant_id
+  client_id     = var.client_id
+  client_secret = var.client_secret
+}
+
+# Set up the Intune integration
 resource "mondoo_integration_ms_intune" "intune_integration" {
-  name      = "Intune Integration"
-  tenant_id = var.tenant_id
-  client_id = var.client_id
-  credentials = {
-    client_secret = var.client_secret
-  }
+  name           = "Intune Integration"
+  credential_mrn = mondoo_credential_entra_client_secret.example.mrn
 }
 ```
 
@@ -68,15 +79,20 @@ variable "client_secret" {
 
 provider "mondoo" {}
 
+# The credential has to belong to the organization, too
+resource "mondoo_credential_entra_client_secret" "org" {
+  org_id        = "your-org-1234567"
+  name          = "Intune client secret"
+  tenant_id     = var.tenant_id
+  client_id     = var.client_id
+  client_secret = var.client_secret
+}
+
 resource "mondoo_integration_ms_intune" "org" {
   org_id         = "your-org-1234567"
   name           = "Intune"
-  tenant_id      = var.tenant_id
-  client_id      = var.client_id
+  credential_mrn = mondoo_credential_entra_client_secret.org.mrn
   import_devices = true
-  credentials = {
-    client_secret = var.client_secret
-  }
 }
 
 # Route the integration's devices into a space
@@ -99,17 +115,18 @@ resource "mondoo_asset_routing_rule" "intune" {
 
 ### Required
 
-- `client_id` (String) Azure client ID.
-- `credentials` (Attributes) (see [below for nested schema](#nestedatt--credentials))
 - `name` (String) Name of the integration.
-- `tenant_id` (String) Azure tenant ID.
 
 ### Optional
 
 - `ai_discovery` (Boolean) Discover MCP servers configured on each endpoint during fleet scans (as their own assets). Enabling it also activates the Mondoo AI Security policy in the integration's space, or in each space of its organization. Discovering a stdio MCP server starts the command in its configuration file, with the privileges the scan runs with. Defaults to `false`.
+- `client_id` (String) Azure client ID. Required unless `credential_mrn` is set.
+- `credential_mrn` (String) MRN of the stored credential to authenticate with: the `mrn` of a `mondoo_credential_entra_client_secret` or `mondoo_credential_entra_certificate`. It has to belong to exactly the same organization or space as the integration: a credential of the organization doesn't work for an integration in one of its spaces. Set either this or `credentials`. Leave out `tenant_id` and `client_id`, which the credential has its own value for.
+- `credentials` (Attributes) Inline secret. Set either this or `credential_mrn`. (see [below for nested schema](#nestedatt--credentials))
 - `import_devices` (Boolean) Import the Intune-managed Windows devices and their detected software as assets. A device that is also scanned by cnspec is matched to its existing asset instead of creating a new one. Defaults to `false`.
 - `org_id` (String) Mondoo organization identifier. Set this to create the integration in the organization. Conflicts with `space_id`.
 - `space_id` (String) Mondoo space identifier. If neither `space_id` nor `org_id` is set, the provider space is used.
+- `tenant_id` (String) Azure tenant ID. Required unless `credential_mrn` is set.
 
 ### Read-Only
 

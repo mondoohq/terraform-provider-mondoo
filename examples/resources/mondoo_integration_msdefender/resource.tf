@@ -237,17 +237,27 @@ provider "mondoo" {
   space = "hungry-poet-123456"
 }
 
+# Store the certificate and its private key in Mondoo
+resource "mondoo_credential_entra_certificate" "example" {
+  name        = local.mondoo_security_integration_name
+  tenant_id   = var.tenant_id
+  client_id   = azuread_application.mondoo_security.client_id
+  certificate = join("\n", [tls_self_signed_cert.credential.cert_pem, tls_private_key.credential.private_key_pem])
+
+  # wait until the application accepts the certificate
+  depends_on = [
+    azuread_application_certificate.mondoo_security_integration,
+    azuread_service_principal.mondoo_security,
+  ]
+}
+
 # Set up the Microsoft Defender integration
 resource "mondoo_integration_msdefender" "msdefender_integration" {
-  name      = "Azure ${local.mondoo_security_integration_name}"
-  tenant_id = var.tenant_id
-  client_id = azuread_application.mondoo_security.client_id
+  name           = "Azure ${local.mondoo_security_integration_name}"
+  credential_mrn = mondoo_credential_entra_certificate.example.mrn
 
   # subscription_allow_list= ["ffffffff-ffff-ffff-ffff-ffffffffffff", "ffffffff-ffff-ffff-ffff-ffffffffffff"]
   # subscription_deny_list = ["ffffffff-ffff-ffff-ffff-ffffffffffff", "ffffffff-ffff-ffff-ffff-ffffffffffff"]
-  credentials = {
-    pem_file = join("\n", [tls_self_signed_cert.credential.cert_pem, tls_private_key.credential.private_key_pem])
-  }
   # wait for the permissions to be provisioned
   depends_on = [
     azuread_application.mondoo_security,
